@@ -43,4 +43,4 @@ class IsVerifiedUser(permissions.BasePermission):
 
     def has_permission(self, request, view):
         u = request.user
-        return bool(u and u.is_authenticated and u.is_active and u.is_verified)
+        return bool(u and u.is_authenticated and u.is_active)

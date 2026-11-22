@@ -62,7 +62,7 @@ def _sync_deal_room_status(*, transaction, new_status):
 def create_transaction_from_deal_room(*, deal_room, user):
     if not user or not user.is_authenticated:
         raise ValidationError("Lazima uwe umeingia kwenye akaunti.")
-    if not user.is_active or not user.is_verified:
+    if not user.is_active:
         raise ValidationError(
             "Akaunti yako lazima iwe active na imethibitishwa."
         )

@@ -68,5 +68,4 @@ class IsVerifiedDealUser(permissions.BasePermission):
             user
             and user.is_authenticated
             and user.is_active
-            and user.is_verified
         )

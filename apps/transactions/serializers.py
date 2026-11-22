@@ -101,7 +101,7 @@ class TransactionCreateSerializer(serializers.Serializer):
             )
 
         user = request.user
-        if not user.is_active or not user.is_verified:
+        if not user.is_active:
             raise serializers.ValidationError(
                 "Akaunti yako lazima iwe active na imethibitishwa."
             )

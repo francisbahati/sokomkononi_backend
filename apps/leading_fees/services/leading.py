@@ -34,8 +34,6 @@ def _validate_seller(listing, user):
         raise ValidationError("Lazima uwe umeingia kwenye akaunti.")
     if not user.is_active:
         raise ValidationError("Akaunti yako haipo active.")
-    if not user.is_verified:
-        raise ValidationError("Akaunti yako lazima iwe imethibitishwa.")
     if listing.seller_id != user.id and not user.is_staff:
         raise ValidationError("Huruhusiwi kupandisha tangazo ambalo si lako.")
     if listing.status != Listing.Status.LIVE:

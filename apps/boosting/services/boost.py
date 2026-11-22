@@ -58,8 +58,6 @@ def validate_boost_request(*, listing, user, package):
         raise ValidationError("Lazima uwe umeingia kwenye akaunti.")
     if not user.is_active:
         raise ValidationError("Akaunti yako haipo active.")
-    if not user.is_verified:
-        raise ValidationError("Akaunti yako lazima iwe imethibitishwa.")
 
     if listing.seller_id != user.id:
         raise ValidationError("Huruhusiwi ku-boost tangazo ambalo si lako.")

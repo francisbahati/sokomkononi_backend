@@ -410,7 +410,7 @@ def create_reservation(*, transaction, user, duration_hours=DEFAULT_RESERVATION_
 
     if not user or not user.is_authenticated:
         raise ValidationError("Lazima uwe umeingia kwenye akaunti.")
-    if not user.is_active or not user.is_verified:
+    if not user.is_active:
         raise ValidationError(
             "Akaunti yako lazima iwe active na imethibitishwa."
         )

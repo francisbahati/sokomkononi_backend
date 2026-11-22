@@ -129,7 +129,7 @@ class IsVerifiedTransactionUser(permissions.BasePermission):
         if user.is_staff:
             return True
 
-        return bool(user.is_active and user.is_verified)
+        return bool(user.is_active)
 
 
 # ============================================================================

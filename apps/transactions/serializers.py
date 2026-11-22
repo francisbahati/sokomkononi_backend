@@ -103,7 +103,7 @@ class TransactionCreateSerializer(serializers.Serializer):
         user = request.user
         if not user.is_active:
             raise serializers.ValidationError(
-                "Akaunti yako lazima iwe active na imethibitishwa."
+                "Akaunti yako haipo active."
             )
 
         if user.id not in [deal_room.buyer_id, deal_room.seller_id]:

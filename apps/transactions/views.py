@@ -116,8 +116,7 @@ def _broadcast_deal_update_for_transaction(transaction, deal_data=None):
 
 class IsVerifiedTransactionUser(permissions.BasePermission):
     message = (
-        "Akaunti yako lazima iwe active na imethibitishwa "
-        "ili kutumia Transactions."
+        "Akaunti yako haipo active."
     )
 
     def has_permission(self, request, view):

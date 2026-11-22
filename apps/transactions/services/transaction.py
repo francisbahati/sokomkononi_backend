@@ -64,7 +64,7 @@ def create_transaction_from_deal_room(*, deal_room, user):
         raise ValidationError("Lazima uwe umeingia kwenye akaunti.")
     if not user.is_active:
         raise ValidationError(
-            "Akaunti yako lazima iwe active na imethibitishwa."
+            "Akaunti yako haipo active."
         )
     if deal_room.status != DealRoom.Status.ACCEPTED:
         raise ValidationError(

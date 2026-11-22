@@ -57,8 +57,7 @@ class IsVerifiedDealUser(permissions.BasePermission):
     """
 
     message = (
-        "Akaunti yako lazima iwe imethibitishwa "
-        "na iwe active ili kutumia Deal Room."
+        "Akaunti yako haipo active."
     )
 
     def has_permission(self, request, view):

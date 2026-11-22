@@ -39,7 +39,7 @@ class IsAdminOrReadOnly(permissions.BasePermission):
 
 
 class IsVerifiedUser(permissions.BasePermission):
-    message = "Akaunti yako lazima iwe active na imethibitishwa."
+    message = "Akaunti yako haipo active."
 
     def has_permission(self, request, view):
         u = request.user

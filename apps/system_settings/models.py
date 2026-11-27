@@ -87,6 +87,7 @@ class ContactInfo(models.Model):
     instagram = models.URLField(blank=True, default="")
     x = models.URLField(blank=True, default="")
     linkedin = models.URLField(blank=True, default="")
+    tiktok = models.URLField(blank=True, default="")
     youtube = models.URLField(blank=True, default="")
 
     updated_at = models.DateTimeField(auto_now=True)

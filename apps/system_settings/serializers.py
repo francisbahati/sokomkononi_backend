@@ -30,7 +30,7 @@ class ContactInfoSerializer(serializers.ModelSerializer):
         model = ContactInfo
         fields = [
             "email", "phone", "whatsapp", "address", 
-            "facebook", "instagram", "x", "linkedin", "youtube", # ✅ Socials mpya
+            "facebook", "instagram", "x", "linkedin", "tiktok", "youtube", # ✅ Socials mpya
             "updated_at"
         ]
         read_only_fields = ["updated_at"]

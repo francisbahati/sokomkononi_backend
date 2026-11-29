@@ -3,7 +3,10 @@
 Takwimu za Overview ya admin, zote kwa request moja (hakuna cache ya
 frontend, kwa hiyo hakuna "flash" ya namba za zamani).
 """
+from datetime import timedelta
+
 from django.db.models import Count, Q
+from django.utils import timezone
 
 from .user_stats import calculate_user_stats
 
@@ -14,6 +17,10 @@ ACTIVE_DEAL_STATUSES = [
     "OPEN", "NEGOTIATING", "ACCEPTED", "RESERVED",
     "AWAITING_FINAL_PAYMENT", "PAYMENT_PROOF_SUBMITTED",
 ]
+
+# Malipo ya PENDING yaliyozidi muda huu yanahesabiwa kuwa yametelekezwa
+# (mtumiaji alianzisha malipo na hakumaliza), kwa hiyo hayaonyeshwi kwenye kadi.
+PENDING_PAYMENT_WINDOW = timedelta(hours=24)
 
 
 def calculate_overview_stats():
@@ -34,11 +41,15 @@ def calculate_overview_stats():
         completed=Count("id", filter=Q(status="COMPLETED")),
     )
 
-    # Malipo yaliyoanzishwa lakini bado hayajathibitishwa (jukwaa zima)
+    # Malipo halisi yanayosubiri: kiasi > 0 na yameanzishwa ndani ya saa 24.
+    # Reservation inatumia `deposit_amount`, majedwali mengine yanatumia `amount`.
+    cutoff = timezone.now() - PENDING_PAYMENT_WINDOW
+    base = {"payment_status": "PENDING", "created_at__gte": cutoff}
+
     pending_payments = (
-        ListingFee.objects.filter(payment_status="PENDING").count()
-        + Reservation.objects.filter(payment_status="PENDING").count()
-        + SuccessFeePayment.objects.filter(payment_status="PENDING").count()
+        ListingFee.objects.filter(**base, amount__gt=0).count()
+        + Reservation.objects.filter(**base, deposit_amount__gt=0).count()
+        + SuccessFeePayment.objects.filter(**base, amount__gt=0).count()
     )
 
     return {

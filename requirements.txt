@@ -93,3 +93,5 @@ pywebpush==2.0.3
 channels==4.2.0
 channels-redis==4.2.1
 daphne==4.1.2
+
+firebase-admin

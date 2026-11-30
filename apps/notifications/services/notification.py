@@ -5,16 +5,26 @@ Notification service — create notifications for users and admins.
 Marekebisho:
   - create_notification_for_admins: imeongezwa `action_url` param
   - create_notification: imeongezwa `action_url` param (tayari ipo)
-  - ✅ MPYA: create_notification sasa inaita `send_notification_via_channels`
+  - create_notification inaita `send_notification_via_channels`
     (email/SMS/push) kupitia `transaction.on_commit()` ili kuzuia
     kushindwa kwa channel kuathiri DB write.
-  - ✅ MPYA: _send_via_channel("push") sasa inatumia `send_push_to_user()`
-    badala ya stub (logger.info).
+  - ✅ MPYA: channel "push" sasa inatuma kwa web (pywebpush) NA kwa
+    simu za Android/iOS (FCM) kupitia `_push_all()`.
+  - ✅ MPYA: aina za arifa zilizokuwa hazipo kwenye map sasa zipo
+    (zilikuwa hazitumi push/email kabisa).
+  - ✅ MPYA: `_PUSH_ONLY_TYPES` — aina zinazotumwa kwa push tu
+    (si email/SMS), mfano ujumbe mpya, price drop, search alert.
+  - ✅ MPYA: `push_directly()` — push kwa admin bila kuangalia prefs;
+    `create_notification_for_admins` inaitumia.
 """
+import logging
+
 from rest_framework.exceptions import PermissionDenied
 from django.utils import timezone
 
 from ..models import Notification
+
+logger = logging.getLogger(__name__)
 
 
 # ============================================================
@@ -24,6 +34,11 @@ from ..models import Notification
 # Kila notification_type inahusiana na channel + category.
 # `_should_send_via_channel()` inatumia hii kupata prefs field
 # inayofaa (mfano `email_deals`, `push_deals`).
+#
+# MUHIMU: type isiyo kwenye map hii HAITUMI email/SMS/push kabisa.
+# Type ikiwa kwenye map, channels zote (email, sms, push) zinaruhusiwa
+# kulingana na prefs za mtumiaji, isipokuwa ikiwa kwenye
+# `_PUSH_ONLY_TYPES` hapo chini.
 #
 # NOTE (Chaguo B): Mapping hii HAITUMIKI kuzuia in-app notifications.
 # Inatumika TU kwenye send_notification_via_channels() — kwa
@@ -37,6 +52,11 @@ _NOTIFICATION_TYPE_MAP = {
     "LISTING_DELETED":    ("email", "deals"),
     "LISTING_RESTORED":   ("email", "deals"),
 
+    # ── Listing moderation flow — deals ───────────────────
+    "LISTING_NEEDS_EDIT":        ("push", "deals"),
+    "LISTING_PAYMENT_REQUESTED": ("push", "deals"),
+    "LISTING_FINAL_APPROVED":    ("push", "deals"),
+
     # ── Deals / Offers — deals ────────────────────────────
     "NEW_OFFER":           ("push",  "deals"),
     "OFFER_COUNTERED":     ("push",  "deals"),
@@ -46,6 +66,7 @@ _NOTIFICATION_TYPE_MAP = {
     "TRANSACTION_CREATED":   ("email", "deals"),
     "TRANSACTION_COMPLETED": ("email", "deals"),
     "TRANSACTION_CANCELLED": ("email", "deals"),
+    "DISPUTE_RESOLVED":      ("push",  "deals"),
 
     # ── Reservations — deals ──────────────────────────────
     "RESERVATION_CREATED":  ("email", "deals"),
@@ -66,6 +87,11 @@ _NOTIFICATION_TYPE_MAP = {
     "WAITING_LIST_JOINED":    ("email", "deals"),
     "WAITING_LIST_AVAILABLE": ("push",  "deals"),
 
+    # ── Messages / alerts — push only (angalia _PUSH_ONLY_TYPES)
+    "MESSAGE_RECEIVED": ("push", "deals"),
+    "PRICE_DROP":       ("push", "deals"),
+    "SEARCH_ALERT":     ("push", "deals"),
+
     # ── Boost — promotions ────────────────────────────────
     "BOOST_ACTIVATED": ("email", "promotions"),
 
@@ -73,6 +99,14 @@ _NOTIFICATION_TYPE_MAP = {
     "ACCOUNT_DELETED":  (None, None),
     "ACCOUNT_RESTORED": (None, None),
     "GENERAL":          (None, None),
+}
+
+# Aina zinazotumwa kwa PUSH tu. Hazitumi email wala SMS, kwa sababu
+# email kwa kila ujumbe / price drop / search alert ni nyingi mno.
+_PUSH_ONLY_TYPES = {
+    "MESSAGE_RECEIVED",
+    "PRICE_DROP",
+    "SEARCH_ALERT",
 }
 
 
@@ -130,9 +164,9 @@ def create_notification(
     Chaguo B: Hii inaunda DB record KILA WAKATI bila kuzingatia
     prefs za mtumiaji. Mtumiaji anaona kwenye bell icon.
 
-    ✅ MPYA: Baada ya DB record kuundwa, inaita
-    `send_notification_via_channels()` kupitia `transaction.on_commit()`
-    ili kuzuia kushindwa kwa channel (email/SMS/push) kuathiri DB write.
+    Baada ya DB record kuundwa, inaita `send_notification_via_channels()`
+    kupitia `transaction.on_commit()` ili kuzuia kushindwa kwa channel
+    (email/SMS/push) kuathiri DB write.
 
     Callers that run inside an atomic block should invoke this via
     transaction.on_commit() to avoid coupling the notification write
@@ -151,7 +185,7 @@ def create_notification(
         side=side,
     )
 
-    # ✅ MPYA: Tuma kupitia channels (email, SMS, push) kama prefs zinaruhusu.
+    # Tuma kupitia channels (email, SMS, push) kama prefs zinaruhusu.
     # Tumia on_commit ili kuzuia kushindwa kwa channel kuathiri DB write.
     try:
         from django.db import transaction as _tx
@@ -165,10 +199,7 @@ def create_notification(
             )
         )
     except Exception:
-        import logging
-        logging.getLogger(__name__).exception(
-            "[notify] send_notification_via_channels failed"
-        )
+        logger.exception("[notify] send_notification_via_channels failed")
 
     return notification
 
@@ -191,6 +222,11 @@ def send_notification_via_channels(
     """
     results = {}
 
+    # Aina za push-only hazitumi email/SMS
+    nt = str(notification_type or "").strip().upper()
+    if nt in _PUSH_ONLY_TYPES:
+        channels = tuple(c for c in channels if c == "push")
+
     for channel in channels:
         if not _should_send_via_channel(recipient, notification_type, channel):
             results[channel] = False
@@ -209,17 +245,72 @@ def send_notification_via_channels(
     return results
 
 
+def _push_all(*, recipient, title, message, notification_type="", action_url=""):
+    """
+    Tuma push kwa vifaa vyote vya mtumiaji:
+      - web (Service Worker, pywebpush)
+      - simu Android/iOS (FCM)
+
+    Kila moja ina try/except yake: kushindwa kwa moja hakuzuii nyingine.
+    Inarudisha True kama angalau kifaa kimoja kimepokea.
+    """
+    url = action_url or "/dashboard/notifications"
+    sent_total = 0
+
+    # Web push
+    try:
+        from apps.push.send import send_push_to_user
+        result = send_push_to_user(
+            user=recipient,
+            title=title,
+            body=message,
+            url=url,
+            tag=f"smk-{str(notification_type or 'notif').lower()}-{recipient.id}",
+        )
+        sent_total += result.get("sent", 0)
+    except Exception:
+        logger.exception("[notif:push] web push failed")
+
+    # Mobile push (FCM)
+    try:
+        from apps.push.fcm import send_fcm_to_user
+        sent_total += send_fcm_to_user(
+            user=recipient,
+            title=title,
+            body=message,
+            url=url,
+            notification_type=notification_type,
+        )
+    except Exception:
+        logger.exception("[notif:push] fcm failed")
+
+    return sent_total > 0
+
+
+def push_directly(*, recipient, title, message="", notification_type="", action_url=""):
+    """
+    Push (web + simu) bila kuangalia prefs wala `_NOTIFICATION_TYPE_MAP`.
+
+    Kwa admin alerts (ticket mpya, verification request n.k.) ambazo
+    zinaundwa bila kupitia create_notification().
+    """
+    return _push_all(
+        recipient=recipient,
+        title=title,
+        message=message,
+        notification_type=notification_type,
+        action_url=action_url,
+    )
+
+
 def _send_via_channel(*, channel, recipient, title, message, notification_type=None, **kwargs):
     """
     Tuma notification via channel fulani.
 
     - email: inatumia `apps.accounts.email_service._send`
     - sms: stub (ina-log tu)
-    - push: ✅ inatumia `apps.push.send.send_push_to_user`
+    - push: web (`apps.push.send`) + simu (`apps.push.fcm`) kupitia `_push_all`
     """
-    import logging
-    logger = logging.getLogger(__name__)
-
     if channel == "email":
         if not recipient.email:
             return False
@@ -251,20 +342,13 @@ def _send_via_channel(*, channel, recipient, title, message, notification_type=N
         return True
 
     if channel == "push":
-        # ✅ MPYA: tumia send_push_to_user badala ya stub
-        try:
-            from apps.push.send import send_push_to_user
-            result = send_push_to_user(
-                user=recipient,
-                title=title,
-                body=message,
-                url=kwargs.get("action_url") or "/dashboard/notifications",
-                tag=f"smk-{str(notification_type or 'notif').lower()}-{recipient.id}",
-            )
-            return result.get("sent", 0) > 0
-        except Exception:
-            logger.exception("[notif:push] send failed")
-            return False
+        return _push_all(
+            recipient=recipient,
+            title=title,
+            message=message,
+            notification_type=notification_type,
+            action_url=kwargs.get("action_url", ""),
+        )
 
     return False
 
@@ -318,10 +402,10 @@ def create_notification_for_admins(
     """
     Tuma notification kwa admins wote (is_staff=True).
 
-    Marekebisho:
-      - Imeongezwa `action_url` param ili admin aweze kubofya
-        na kuenda kwenye screen husika (mfano user drawer
-        ili kuona sold listings).
+    - `action_url` param ili admin aweze kubofya na kuenda kwenye
+      screen husika (mfano user drawer ili kuona sold listings).
+    - ✅ MPYA: admin pia anapata push (web + simu) kupitia
+      `push_directly()`, baada ya DB commit.
 
     Admin notifications HAZIATHIRIWI na prefs za mtumiaji —
     admin anaona kila kitu.
@@ -338,7 +422,7 @@ def create_notification_for_admins(
     if exclude_user_id is not None:
         admins = admins.exclude(pk=exclude_user_id)
 
-    admins = admins.distinct()
+    admin_list = list(admins.distinct())
 
     notifications = [
         Notification(
@@ -352,10 +436,27 @@ def create_notification_for_admins(
             related_object_id=related_object_id,
             action_url=action_url,
         )
-        for admin in admins
+        for admin in admin_list
     ]
 
     if not notifications:
         return []
 
-    return Notification.objects.bulk_create(notifications)
+    created = Notification.objects.bulk_create(notifications)
+
+    try:
+        from django.db import transaction as _tx
+        for admin in admin_list:
+            _tx.on_commit(
+                lambda a=admin: push_directly(
+                    recipient=a,
+                    title=title,
+                    message=message,
+                    notification_type=notification_type,
+                    action_url=action_url,
+                )
+            )
+    except Exception:
+        logger.exception("[notify] admin push scheduling failed")
+
+    return created

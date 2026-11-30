@@ -8,6 +8,9 @@ Every domain that wants to notify the bell calls the two helpers:
 
 The helper swallows its own exceptions so a signal failure never
 breaks the caller's transaction.
+
+`_notify_admin` pia inatuma push (web + simu) kwa admin wote baada
+ya DB commit, kupitia `push_directly()` (haiangalii prefs).
 """
 import logging
 
@@ -47,12 +50,12 @@ def _notify(recipient, ntype, title, message="", **extra):
 
 
 def _notify_admin(ntype, title, message="", **extra):
-    """Notify every active staff user."""
+    """Notify every active staff user (in-app + push web/simu)."""
     from django.contrib.auth import get_user_model
     User = get_user_model()
     priority = extra.pop("priority", Notification.Priority.NORMAL)
     try:
-        admins = User.objects.filter(is_staff=True, is_active=True)
+        admins = list(User.objects.filter(is_staff=True, is_active=True))
         rows = [
             Notification(
                 recipient=admin,
@@ -65,11 +68,35 @@ def _notify_admin(ntype, title, message="", **extra):
             )
             for admin in admins
         ]
-        if rows:
-            return Notification.objects.bulk_create(rows)
+        if not rows:
+            return None
+
+        created = Notification.objects.bulk_create(rows)
     except Exception:
         logger.exception("notifications._notify_admin failed")
-    return None
+        return None
+
+    # Push (web + simu) — baada ya commit, na kamwe isivunje caller
+    try:
+        from django.db import transaction
+
+        from .services.notification import push_directly
+
+        action_url = extra.get("action_url", "")
+        for admin in admins:
+            transaction.on_commit(
+                lambda a=admin: push_directly(
+                    recipient=a,
+                    title=title,
+                    message=message,
+                    notification_type=ntype,
+                    action_url=action_url,
+                )
+            )
+    except Exception:
+        logger.exception("notifications._notify_admin push scheduling failed")
+
+    return created
 
 
 # ── Waiting list events ─────────────────────────────────────

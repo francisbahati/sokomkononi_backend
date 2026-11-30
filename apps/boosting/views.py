@@ -105,55 +105,22 @@ class BoostPackageViewSet(
 
         return response
 
-    def update(self, request, *args, **kwargs):
-        instance = self.get_object()
-        old_snapshot = self._snapshot(instance)
-
-        response = super().update(request, *args, **kwargs)
-
-        if response.status_code in (
-            status.HTTP_200_OK,
-            status.HTTP_202_ACCEPTED,
-        ):
-            new_snapshot = self._snapshot(instance)
-            diff = self._diff(old_snapshot, new_snapshot)
-            _log(
-                request,
-                action="fee.updated",
-                target="BoostPackage",
-                target_id=instance.id,
-                details={
-                    "sw": f"Kifurushi cha boost '{instance.name or '—'}' kimebadilishwa ({diff})",
-                    "en": f"Updated boost package '{instance.name or '—'}' ({diff})",
-                },
-            )
-
-        return response
-
-    def partial_update(self, request, *args, **kwargs):
-        instance = self.get_object()
-        old_snapshot = self._snapshot(instance)
-
-        response = super().partial_update(request, *args, **kwargs)
-
-        if response.status_code in (
-            status.HTTP_200_OK,
-            status.HTTP_202_ACCEPTED,
-        ):
-            new_snapshot = self._snapshot(instance)
-            diff = self._diff(old_snapshot, new_snapshot)
-            _log(
-                request,
-                action="fee.updated",
-                target="BoostPackage",
-                target_id=instance.id,
-                details={
-                    "sw": f"Kifurushi cha boost '{instance.name or '—'}' kimebadilishwa ({diff})",
-                    "en": f"Updated boost package '{instance.name or '—'}' ({diff})",
-                },
-            )
-
-        return response
+    def perform_update(self, serializer):
+        # PUT na PATCH zote hupita hapa mara moja tu.
+        old_snapshot = self._snapshot(serializer.instance)
+        super().perform_update(serializer)
+        instance = serializer.instance
+        diff = self._diff(old_snapshot, self._snapshot(instance))
+        _log(
+            self.request,
+            action="fee.updated",
+            target="BoostPackage",
+            target_id=instance.id,
+            details={
+                "sw": f"Kifurushi cha boost '{instance.name or '—'}' kimebadilishwa ({diff})",
+                "en": f"Updated boost package '{instance.name or '—'}' ({diff})",
+            },
+        )
 
     def destroy(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -180,10 +147,11 @@ class BoostPackageViewSet(
     @staticmethod
     def _snapshot(instance):
         return {
-            "price": str(getattr(instance, "price", "") or ""),
-            "duration_hours": str(getattr(instance, "duration_hours", "") or ""),
-            "is_active": bool(getattr(instance, "is_active", True)),
-            "ordering": str(getattr(instance, "ordering", "") or ""),
+            "name": instance.name,
+            "price": str(instance.price),
+            "duration_hours": instance.duration_hours,
+            "is_active": instance.is_active,
+            "ordering": instance.ordering,
         }
 
     @staticmethod

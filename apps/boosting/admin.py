@@ -33,7 +33,6 @@ class BoostPackageAdmin(SoftDeleteAdminMixin, admin.ModelAdmin):
     )
 
     list_editable = (
-        "is_active",
         "ordering",
         "price",
     )

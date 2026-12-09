@@ -28,6 +28,20 @@ from apps.payments.fimipay import (
 from ..models import Listing, ListingFee
 
 
+def _payable_states():
+    """
+    Hali ambazo tangazo linaweza kulipiwa ada na ambazo webhook inaweza
+    kuzisogeza kwenda PAID_PENDING_APPROVAL. 'pending_payment' ya web ni
+    DRAFT au PENDING_PAYMENT kwenye backend.
+    Lazima ilingane na FEE_PAYABLE_STATUSES kwenye views.py.
+    """
+    return (
+        Listing.Status.APPROVED_PENDING_PAYMENT,
+        Listing.Status.DRAFT,
+        Listing.Status.PENDING_PAYMENT,
+    )
+
+
 def _reprice_window_hours():
     return getattr(settings, "LISTING_FEE_REPRICE_AFTER_HOURS", 24)
 
@@ -70,13 +84,12 @@ def initiate_listing_fee_payment(*, listing, user, payment_method='mobile', phon
         raise ValidationError("Huruhusiwi kulipia ada ya tangazo hili.")
 
     # Chaguo B: seller anaweza kulipa kama:
-    #   • DRAFT / PENDING_PAYMENT — anaunda na analipa papo (legacy)
+    #   • DRAFT / PENDING_PAYMENT — mmiliki ameamua tangazo hili liweze
+    #     kulipiwa (web: 'pending_payment')
     #   • APPROVED_PENDING_PAYMENT — admin ameomba malipo
     #   • PAID_PENDING_APPROVAL — fee haijasasishwa (webhook ilikosa)
-    # Seller analipa TU baada ya admin kukagua na kuomba malipo.
-    allowed_states = (
-        Listing.Status.APPROVED_PENDING_PAYMENT,
-        Listing.Status.PAID_PENDING_APPROVAL,  # 🛠️ FIX: Ongeza hii
+    allowed_states = _payable_states() + (
+        Listing.Status.PAID_PENDING_APPROVAL,
     )
     if listing.status not in allowed_states:
         raise ValidationError(
@@ -178,13 +191,13 @@ def mark_listing_fee_as_paid_from_webhook(*, ref_id, payment_reference):
     # — admin bado anahitaji kuidhinisha mwisho.
     # Usifufue tangazo lililokataliwa/kufutwa wakati malipo yalikuwa yanasubiri
     updated = Listing.objects.filter(
-        pk=ref_id, status=Listing.Status.APPROVED_PENDING_PAYMENT,
+        pk=ref_id, status__in=_payable_states(),
     ).update(
         status=Listing.Status.PAID_PENDING_APPROVAL,
         updated_at=timezone.now(),
     )
 
-    # 🛠️ FIX: Arifu admin kama malipo yamefika kwenye listing isiyo APPROVED_PENDING_PAYMENT
+    # 🛠️ FIX: Arifu admin kama malipo yamefika kwenye listing isiyo kwenye hali ya kulipiwa
     if not updated:
         try:
             from apps.notifications.models import Notification

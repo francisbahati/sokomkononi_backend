@@ -206,6 +206,7 @@ class ListingListSerializer(serializers.ModelSerializer):
             "leading_expires_at",
             "is_featured",
             "is_boosted",
+            "boosted_until",
             "views_count",
             "reservation_count",
             "time_left_seconds", # ✅ MPYA

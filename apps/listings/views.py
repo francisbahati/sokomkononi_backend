@@ -7,7 +7,9 @@ from django.utils.translation import gettext as _
 
 from django.core.exceptions import ValidationError as DjangoValidationError
 from django.db import IntegrityError, transaction
-from django.db.models import Count, ProtectedError, Q, F
+from django.db.models import (
+    Case, Count, DateTimeField, F, ProtectedError, Q, When,
+)
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 
@@ -97,6 +99,15 @@ CATEGORY_SLUGS = {
     "equipment": "mashine-heavy-equipment",
 }
 
+# Hali ambazo tangazo linaweza kulipiwa ada (uamuzi wa mmiliki): web
+# 'pending_payment' ni DRAFT au PENDING_PAYMENT kwenye backend.
+# Lazima ilingane na _payable_states() kwenye services/listing_payment.py.
+FEE_PAYABLE_STATUSES = (
+    Listing.Status.APPROVED_PENDING_PAYMENT,
+    Listing.Status.DRAFT,
+    Listing.Status.PENDING_PAYMENT,
+)
+
 # ============================================================================
 # LISTING VIEWSET
 # ============================================================================
@@ -176,7 +187,9 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         "views_count",
     ]
 
-    ordering = [F("leading_until").desc(nulls_last=True), "-created_at"]
+    # Leading inahesabiwa TU kama leading_until ni ya baadaye (angalia
+    # get_queryset: `_leading_active`). Leading iliyoisha haipandishi tena.
+    ordering = [F("_leading_active").desc(nulls_last=True), "-created_at"]
 
     queryset = Listing.objects.select_related(
         "seller",
@@ -191,7 +204,13 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     )
 
     def get_queryset(self):
-        queryset = super().get_queryset()
+        queryset = super().get_queryset().annotate(
+            _leading_active=Case(
+                When(leading_until__gt=timezone.now(), then=F("leading_until")),
+                default=None,
+                output_field=DateTimeField(),
+            ),
+        )
         user = self.request.user
 
         public_statuses = [
@@ -1474,9 +1493,10 @@ class ListingFeePaymentView(APIView):
                 status=status.HTTP_200_OK,
             )
 
-        # Malipo yanaruhusiwa TU baada ya admin kukagua na kuomba malipo.
+        # Malipo yanaruhusiwa kwa APPROVED_PENDING_PAYMENT (admin ameomba
+        # malipo) na kwa DRAFT/PENDING_PAYMENT (mmiliki ameruhusu kulipa mapema).
         if (
-            listing.status != Listing.Status.APPROVED_PENDING_PAYMENT
+            listing.status not in FEE_PAYABLE_STATUSES
             and not request.user.is_staff
         ):
             return Response(
@@ -1551,7 +1571,7 @@ class ListingFeePaymentView(APIView):
 
                 listing.status = (
                     Listing.Status.PAID_PENDING_APPROVAL
-                    if listing.status == Listing.Status.APPROVED_PENDING_PAYMENT
+                    if listing.status in FEE_PAYABLE_STATUSES
                     else Listing.Status.PENDING_APPROVAL
                 )
                 listing.save(update_fields=["status", "updated_at"])

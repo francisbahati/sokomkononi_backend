@@ -296,18 +296,34 @@ class MyTransactionSerializer(serializers.ModelSerializer):
     has_reservation = serializers.SerializerMethodField()
     has_inspection = serializers.SerializerMethodField()
 
-    # ── MPYA: raw_id (backend PK halisi) ──
+    # ── raw_id (backend PK halisi) ──
     raw_id = serializers.IntegerField(source="id", read_only=True)
+
+    # ── Pandes mbili (kutambua upande wa mtumiaji) ──
+    buyer_id = serializers.IntegerField(read_only=True)
+    seller_id = serializers.IntegerField(read_only=True)
+
+    # ── Hali ya Deal Room (chanzo cha kuaminika cha frontend) ──
+    deal_room_status = serializers.CharField(
+        source="deal_room.status", read_only=True,
+    )
+
+    # ── Ushahidi wa malipo ya mwisho (bila kusoma .url) ──
+    has_final_payment_proof = serializers.SerializerMethodField()
 
     class Meta:
         model = Transaction
         fields = [
-            "id", "raw_id",          # ⬅️ MPYA: ongeza raw_id
-            "deal_room", "listing", "listing_title", "listing_status",
+            "id", "raw_id",
+            "deal_room", "deal_room_status",
+            "listing", "listing_title", "listing_status",
+            "buyer_id", "seller_id",
             "agreed_price", "status", "buyer_decision", "other_party_name",
             "reservation_status", "reservation_expires_at",
             "inspection_status", "inspection_expires_at",
             "has_reservation", "has_inspection",
+            "has_final_payment_proof",
+            "seller_confirmed_at",
             "created_at", "updated_at", "completed_at", "cancelled_at",
         ]
         read_only_fields = fields
@@ -343,6 +359,11 @@ class MyTransactionSerializer(serializers.ModelSerializer):
 
     def get_has_inspection(self, obj):
         return hasattr(obj, "inspection_period")
+
+    def get_has_final_payment_proof(self, obj):
+        # Tumia bool() badala ya .url — FileField inaweza kuwa na jina
+        # lakini faili halipo, na .url inaweza kuinua ValueError.
+        return bool(obj.final_payment_proof)
 
 
 class MyReservationSerializer(serializers.ModelSerializer):

@@ -1,3 +1,4 @@
+# apps/transactions/models.py
 from decimal import Decimal
 
 from django.conf import settings
@@ -188,6 +189,9 @@ class Reservation(models.Model):
     class PaymentStatus(models.TextChoices):
         PENDING = "PENDING", "Pending"
         PAID = "PAID", "Paid"
+        # FIX (B1b): free mode — deposit_amount == 0, hakuna malipo.
+        # Frontend/backend hutofautisha "imelipwa" na "haikuhitaji malipo".
+        NOT_REQUIRED = "NOT_REQUIRED", "Not required"
         FAILED = "FAILED", "Failed"
         REFUNDED = "REFUNDED", "Refunded"
 
@@ -257,9 +261,11 @@ class Reservation(models.Model):
         ]
 
     def __str__(self):
+        # FIX (B1b): onyesha payment_status kwa debugging ya free mode.
         return (
             f"Reservation #{self.pk} - "
-            f"Transaction #{self.transaction_id}"
+            f"Transaction #{self.transaction_id} - "
+            f"{self.payment_status} ({self.deposit_amount})"
         )
 
 

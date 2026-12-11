@@ -4,22 +4,6 @@ Receipt download — PDF ya muamala mmoja.
 
 GET /api/finance/transactions/<int:pk>/receipt/?type=<type>
 
-Inatafuta muamala kwenye vyanzo vyote:
-  - ListingFee
-  - ListingBoost
-  - Reservation
-  - Transaction (buyer + seller)
-  - SuccessFeePayment
-  - BundlePurchase
-
-✅ Inarudisha receipt ya COMPLETED/PAID pekee.
-   Muamala ambao haujakamilika haupatikani (404).
-
-✅ MPYA: query param `?type=` inaruhusu kutafuta kwenye chanzo
-   kimoja pekee — inazuia collision kati ya ListingFee #5 na
-   Transaction #5 (zote zinaweza kuwepo).
-
-Ulinzi: user anaweza kuona receipt ya muamala wake pekee.
 """
 from io import BytesIO
 
@@ -45,6 +29,7 @@ from .models import SuccessFeePayment
 def _map_status(raw):
     mapping = {
         "PAID": "Imelipwa",
+        "NOT_REQUIRED": "Haikuhitaji Malipo",
         "PENDING": "Inasubiri",
         "FAILED": "Imeshindikana",
         "REFUNDED": "Imerejeshwa",
@@ -84,10 +69,9 @@ VALID_TYPES = {
 # ============================================================
 def _find_transaction(pk, user, type_filter=None):
     """
-    Tafuta muamala COMPLETED/PAID pekee.
+    Tafuta muamala COMPLETED/PAID pekee, wenye amount > 0.
 
     Kama `type_filter` imetolewa, tafuta kwenye chanzo kimoja tu.
-    Vinginevyo, tumia mfuatano wa zamani (ListingFee kwanza).
     """
     tf = (type_filter or "").strip().lower()
 
@@ -97,7 +81,11 @@ def _find_transaction(pk, user, type_filter=None):
             obj = (
                 ListingFee.objects
                 .select_related("listing")
-                .get(pk=pk, seller=user, payment_status="PAID")
+                .get(
+                    pk=pk, seller=user,
+                    payment_status=ListingFee.PaymentStatus.PAID,
+                    amount__gt=0,
+                )
             )
             return {
                 "kind": "listing_fee",
@@ -121,7 +109,11 @@ def _find_transaction(pk, user, type_filter=None):
             obj = (
                 ListingBoost.objects
                 .select_related("listing", "package")
-                .get(pk=pk, seller=user, payment_status="PAID")
+                .get(
+                    pk=pk, seller=user,
+                    payment_status=ListingBoost.PaymentStatus.PAID,
+                    amount__gt=0,
+                )
             )
             return {
                 "kind": "boost",
@@ -145,7 +137,11 @@ def _find_transaction(pk, user, type_filter=None):
             obj = (
                 Reservation.objects
                 .select_related("transaction", "transaction__listing")
-                .get(pk=pk, transaction__buyer=user, payment_status="PAID")
+                .get(
+                    pk=pk, transaction__buyer=user,
+                    payment_status=Reservation.PaymentStatus.PAID,
+                    deposit_amount__gt=0,
+                )
             )
             listing = obj.transaction.listing if obj.transaction else None
             return {

@@ -194,7 +194,7 @@ class NegotiationOfferCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "Ni lazima uwe umeingia kwenye akaunti."
             )
-        # ── MPYA: room iliyosimamishwa haipokei offers ──
+        # ── room iliyosimamishwa haipokei offers ──
         if deal_room.admin_locked:
             raise serializers.ValidationError(
                 "Deal Room hii imesimamishwa na admin — haiwezi kupokea "
@@ -247,8 +247,6 @@ class DealMessageSerializer(serializers.ModelSerializer):
     views/serializers zinazowahudumia zinachuja `is_hidden=False`.
     (Admin anaona zote kupitia `AdminDealMessageSerializer`.)
     """
-    # ── FIX: `sender_id` haina attribute moja kwa moja kwenye model,
-    #         kwa hiyo tunatumia source="sender.id" ──
     sender_id = serializers.IntegerField(source="sender.id", read_only=True)
     sender_name = serializers.SerializerMethodField()
     kind = serializers.CharField(read_only=True)
@@ -313,7 +311,6 @@ class DealMessageCreateSerializer(serializers.Serializer):
             raise serializers.ValidationError(
                 "Ni lazima uwe umeingia kwenye akaunti."
             )
-        # ── MPYA: room iliyosimamishwa haipokei ujumbe ──
         if deal_room.admin_locked:
             raise serializers.ValidationError(
                 "Deal Room hii imesimamishwa na admin — huwezi kutuma "
@@ -349,13 +346,15 @@ class DealRoomListSerializer(serializers.ModelSerializer):
     reservation_method = serializers.SerializerMethodField()
     reservation_paid_at = serializers.SerializerMethodField()
     reservation_expires_at = serializers.SerializerMethodField()
+    # FIX (B10): free mode — deposit_amount == 0. Frontend (DealRoomViewer,
+    # DealBanners) inatumia hii badala ya reservationPaidAt.
+    fee_waived = serializers.SerializerMethodField()
 
     can_see_contact = serializers.SerializerMethodField()
     inspection_started_at = serializers.SerializerMethodField()
     inspection_expires_at = serializers.SerializerMethodField()
     inspection_status = serializers.SerializerMethodField()
 
-    # ── MPYA: admin moderation (read-only kwa mtumiaji) ──
     admin_locked = serializers.BooleanField(read_only=True)
     locked_reason = serializers.CharField(read_only=True)
     cancelled_by_admin = serializers.BooleanField(read_only=True)
@@ -376,11 +375,10 @@ class DealRoomListSerializer(serializers.ModelSerializer):
             "transaction_id",
             "reservation_fee", "reservation_hours",
             "reservation_method", "reservation_paid_at",
-            "reservation_expires_at",
+            "reservation_expires_at", "fee_waived",
             "can_see_contact",
             "inspection_started_at", "inspection_expires_at",
             "inspection_status",
-            # ── MPYA ──
             "admin_locked", "locked_reason", "cancelled_by_admin",
             "adminLocked", "lockedReason", "cancelledByAdmin",
             "created_at", "updated_at",
@@ -416,9 +414,16 @@ class DealRoomListSerializer(serializers.ModelSerializer):
             return None
 
     def get_reservation_paid_at(self, obj):
+        # FIX (B10): free mode (deposit_amount=0) haipaswi kuonekana
+        # "imelipwa". DealRoomViewer (admin) inatumia hii kwa
+        # hasReservation — free haipaswi kuhesabiwa kama malipo.
         try:
             r = obj.transaction.reservation
-            return getattr(r, "paid_at", None) if r else None
+            if not r:
+                return None
+            if r.deposit_amount == 0:
+                return None
+            return getattr(r, "paid_at", None)
         except Exception:
             return None
 
@@ -428,6 +433,14 @@ class DealRoomListSerializer(serializers.ModelSerializer):
             return getattr(r, "expires_at", None) if r else None
         except Exception:
             return None
+
+    def get_fee_waived(self, obj):
+        # FIX (B10): free mode — deposit_amount == 0.
+        try:
+            r = obj.transaction.reservation
+            return bool(r and r.deposit_amount == 0)
+        except Exception:
+            return False
 
     def get_can_see_contact(self, obj):
         return True
@@ -497,6 +510,8 @@ class DealRoomDetailSerializer(serializers.ModelSerializer):
     reservation_hours = serializers.SerializerMethodField()
     reservation_method = serializers.SerializerMethodField()
     reservation_expires_at = serializers.SerializerMethodField()
+    # FIX (B10): free mode — deposit_amount == 0.
+    fee_waived = serializers.SerializerMethodField()
     category = serializers.SerializerMethodField()
     location = serializers.SerializerMethodField()
 
@@ -505,7 +520,6 @@ class DealRoomDetailSerializer(serializers.ModelSerializer):
     inspection_expires_at = serializers.SerializerMethodField()
     inspection_status = serializers.SerializerMethodField()
 
-    # ── MPYA: admin moderation (read-only kwa mtumiaji) ──
     admin_locked = serializers.BooleanField(read_only=True)
     locked_reason = serializers.CharField(read_only=True)
     cancelled_by_admin = serializers.BooleanField(read_only=True)
@@ -527,10 +541,10 @@ class DealRoomDetailSerializer(serializers.ModelSerializer):
             "transaction_id", "payment_proof", "payment_state",
             "reservation_fee", "reservation_hours",
             "reservation_method", "reservation_expires_at",
+            "fee_waived",
             "can_see_contact",
             "inspection_started_at", "inspection_expires_at",
             "inspection_status",
-            # ── MPYA ──
             "admin_locked", "locked_reason", "cancelled_by_admin",
             "adminLocked", "lockedReason", "cancelledByAdmin",
             "created_at", "updated_at",
@@ -611,6 +625,11 @@ class DealRoomDetailSerializer(serializers.ModelSerializer):
     def get_reservation_expires_at(self, obj):
         r = self._reservation(obj)
         return getattr(r, "expires_at", None) if r else None
+
+    def get_fee_waived(self, obj):
+        # FIX (B10): free mode — deposit_amount == 0.
+        r = self._reservation(obj)
+        return bool(r and r.deposit_amount == 0)
 
     def get_can_see_contact(self, obj):
         return True
@@ -756,7 +775,6 @@ class DealRoomAcceptOfferSerializer(serializers.Serializer):
         deal_room = self.context.get("deal_room")
         if not deal_room:
             raise serializers.ValidationError("Deal Room haijapatikana.")
-        # ── MPYA: room iliyosimamishwa haikubali offers ──
         if deal_room.admin_locked:
             raise serializers.ValidationError(
                 "Deal Room hii imesimamishwa na admin — haiwezi kukubali "

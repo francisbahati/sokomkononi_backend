@@ -361,7 +361,6 @@ class DealRoomViewSet(viewsets.ModelViewSet):
             updated_at=timezone.now()
         )
 
-        # ✅ MPYA: broadcast ya ujumbe mpya
         attachment_url = None
         if msg.attachment:
             try:
@@ -425,8 +424,11 @@ class DealRoomViewSet(viewsets.ModelViewSet):
         except Exception:
             url = None
 
+        # FIX (B6): frontend (useDealHelpers) inasoma transaction_id au
+        # transaction.id — si id ya proof. Ongeza transaction_id wazi.
         return Response({
             "id": txn.id,
+            "transaction_id": txn.id,
             "url": url,
             "reference": txn.final_payment_reference or "",
             "uploaded_at": txn.final_payment_uploaded_at,
@@ -641,7 +643,6 @@ class DealRoomViewSet(viewsets.ModelViewSet):
         else:
             deal_room.save(update_fields=["updated_at"])
 
-        # ✅ MPYA: broadcast ya ofa mpya
         transaction.on_commit(
             lambda: broadcast_new_offer(
                 room_id=deal_room.id,
@@ -822,7 +823,6 @@ class DealRoomViewSet(viewsets.ModelViewSet):
                 )
             )
 
-        # ✅ MPYA: broadcast ya offer update + deal update
         transaction.on_commit(
             lambda: broadcast_offer_update(
                 room_id=deal_room.id,
@@ -891,13 +891,26 @@ class DealRoomViewSet(viewsets.ModelViewSet):
         offer.save(update_fields=["status", "updated_at"])
         deal_room.save(update_fields=["updated_at"])
 
-        # ✅ MPYA: broadcast ya offer update
         transaction.on_commit(
             lambda: broadcast_offer_update(
                 room_id=deal_room.id,
                 offer_data={
                     "id": offer.id,
                     "status": offer.status,
+                },
+            )
+        )
+
+        # FIX (B7): frontend (useOfferActions) inasoma current_offer
+        # kwenye deal_update. Awali haikutumwa — UI ilibaki na ofa ya
+        # awali hadi refetch. Tuma current_offer="0" na latest_offer=None.
+        transaction.on_commit(
+            lambda: broadcast_deal_update(
+                room_id=deal_room.id,
+                deal_data={
+                    "status": deal_room.status,
+                    "current_offer": "0",
+                    "latest_offer": None,
                 },
             )
         )
@@ -1003,7 +1016,6 @@ class DealRoomViewSet(viewsets.ModelViewSet):
             )
         )
 
-        # ✅ MPYA: broadcast ya deal update
         transaction.on_commit(
             lambda: broadcast_deal_update(
                 room_id=deal_room.id,
@@ -1184,7 +1196,6 @@ class DealRoomViewSet(viewsets.ModelViewSet):
             lambda: _notify_reopened(deal_room, request.user, note)
         )
 
-        # ✅ MPYA: broadcast ya deal update
         transaction.on_commit(
             lambda: broadcast_deal_update(
                 room_id=deal_room.id,

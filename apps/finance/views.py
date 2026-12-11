@@ -147,9 +147,19 @@ class MyTransactionsView(APIView):
         user = request.user
         records = []
 
+        # ============================================================
+        # KANUNI (B4 + streams zote):
+        #   - amount > 0          (hakuna row ya TZS 0)
+        #   - payment_status PAID (hakuna PENDING/FAILED/NOT_REQUIRED)
+        # Kwa free mode (toggle off), amount=0 NA/au status != PAID,
+        # kwa hiyo haionekani. Hakuna receipt ya TZS 0.
+        # ============================================================
+
         # LISTING FEES
         for item in ListingFee.objects.filter(
             seller=user,
+            amount__gt=0,
+            payment_status=ListingFee.PaymentStatus.PAID,
         ).select_related("listing").order_by("-created_at"):
             records.append({
                 "id": f"lf_{item.pk}",
@@ -170,8 +180,11 @@ class MyTransactionsView(APIView):
             })
 
         # BOOSTS
+        # FIX: free boost (amount=0, payment_status=PAID) haionekani.
         for item in ListingBoost.objects.filter(
             seller=user,
+            amount__gt=0,
+            payment_status=ListingBoost.PaymentStatus.PAID,
         ).select_related("listing", "package").order_by("-created_at"):
             records.append({
                 "id": f"b_{item.pk}",
@@ -192,10 +205,13 @@ class MyTransactionsView(APIView):
             })
 
         # LEADINGS
+        # FIX: leading free (price=0, payment_status=PENDING/PAID) haionekani.
         from apps.leading_fees.models import ListingLeading
 
         for item in ListingLeading.objects.filter(
             seller=user,
+            price__gt=0,
+            payment_status=ListingLeading.PaymentStatus.PAID,
         ).select_related("listing", "package").order_by("-created_at"):
             package_name = item.package.name if item.package else "Leading"
             records.append({
@@ -216,9 +232,45 @@ class MyTransactionsView(APIView):
                 "created_at": item.created_at,
             })
 
+        # ADVERTISEMENTS
+        # FIX: advertisement free haionekani. Model ya advertisement
+        # haipo kwenye faili zilizotumwa — tumia jina la model
+        # linalotarajiwa. Kama ni `ListingAdvertisement`, badilisha.
+        try:
+            from apps.advertisement_fees.models import ListingAdvertisement
+            for item in ListingAdvertisement.objects.filter(
+                seller=user,
+                amount__gt=0,
+                payment_status="PAID",
+            ).select_related("listing", "package").order_by("-created_at"):
+                package_name = item.package.name if item.package else "Ad"
+                records.append({
+                    "id": f"ad_{item.pk}",
+                    "raw_id": item.pk,
+                    "source": "advertisement",
+                    "ref": item.payment_reference or f"AD-{item.pk}",
+                    "type": "advertisement",
+                    "title": f"Advertisement — {item.listing.title} ({package_name})",
+                    "listing_id": item.listing_id,
+                    "listing_title": item.listing.title,
+                    "amount": item.amount,
+                    "status": self._map_status(item.payment_status),
+                    "payment_status": item.payment_status,
+                    "payment_reference": item.payment_reference,
+                    "method": None,
+                    "paid_at": item.paid_at,
+                    "created_at": item.created_at,
+                })
+        except ImportError:
+            pass
+
         # RESERVATIONS
+        # FIX (B4): free reservation (deposit_amount=0,
+        # payment_status=NOT_REQUIRED) haionekani.
         for item in Reservation.objects.filter(
             transaction__buyer=user,
+            deposit_amount__gt=0,
+            payment_status=Reservation.PaymentStatus.PAID,
         ).select_related(
             "transaction", "transaction__listing",
         ).order_by("-created_at"):
@@ -241,7 +293,7 @@ class MyTransactionsView(APIView):
                 "created_at": item.created_at,
             })
 
-        # BUNDLE PURCHASES
+        # BUNDLE PURCHASES (bila free mode)
         from apps.bundles.models import BundlePurchase
 
         for item in BundlePurchase.objects.filter(
@@ -309,6 +361,7 @@ class MyTransactionsView(APIView):
     def _map_status(payment_status):
         mapping = {
             "PAID": "COMPLETED",
+            "NOT_REQUIRED": "COMPLETED",
             "PENDING": "PENDING",
             "FAILED": "FAILED",
             "REFUNDED": "REFUNDED",

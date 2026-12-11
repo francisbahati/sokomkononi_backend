@@ -1,12 +1,7 @@
 """
 DealRoomConsumer — WebSocket consumer kwa deal rooms.
-
-Vipengele:
-  ✅ accept() inaitwa KABLA ya close() ili code ya kufunga ifike kwa mteja.
-  ✅ Heartbeat ya kila sekunde 30 ili Cloudflare isikate connection
-     (Cloudflare ina timeout ya sekunde 100 kwa WebSocket idle).
-  ✅ Typing indicator — inasambaza {"type": "typing"} kwa wanachama wengine.
-  ✅ Broadcast ya ujumbe mpya, ofa, na deal updates kupitia group_send.
+UserConsumer — WebSocket consumer kwa matukio ya mtumiaji (unread,
+notifications za rooms zote, n.k.).
 """
 import asyncio
 
@@ -133,3 +128,81 @@ class DealRoomConsumer(AsyncJsonWebsocketConsumer):
         return DealRoom.objects.filter(pk=self.room_id).filter(
             models.Q(buyer_id=self.user.id) | models.Q(seller_id=self.user.id)
         ).exists()
+
+
+# ============================================================
+# USER CONSUMER — matukio ya mtumiaji (B11)
+# ============================================================
+class UserConsumer(AsyncJsonWebsocketConsumer):
+    """
+    WebSocket ya mtumiaji mmoja (si room moja).
+
+    Inatumika kwa:
+      - unread za rooms zote (badge kwenye orodha ya deals)
+      - notifications za deal_update / message / offer za rooms
+        ambazo mtumiaji hayupo ndani yake
+      - push fallback
+
+    URL: /ws/user/?token=<jwt>
+    Group: user_{id}
+    """
+
+    async def connect(self):
+        self.user = self.scope.get("user")
+        self._heartbeat_task = None
+
+        await self.accept()
+
+        if not self.user or isinstance(self.user, AnonymousUser):
+            await self.close(code=4001)
+            return
+
+        self.group_name = f"user_{self.user.id}"
+        await self.channel_layer.group_add(self.group_name, self.channel_name)
+
+        await self.send_json({
+            "type": "connected",
+            "user_id": self.user.id,
+        })
+
+        self._heartbeat_task = asyncio.create_task(self._heartbeat_loop())
+
+    async def disconnect(self, code):
+        if self._heartbeat_task:
+            self._heartbeat_task.cancel()
+            try:
+                await self._heartbeat_task
+            except asyncio.CancelledError:
+                pass
+
+        if hasattr(self, "group_name"):
+            await self.channel_layer.group_discard(
+                self.group_name, self.channel_name
+            )
+
+    async def _heartbeat_loop(self):
+        try:
+            while True:
+                await asyncio.sleep(30)
+                try:
+                    await self.send_json({"type": "ping"})
+                except Exception:
+                    break
+        except asyncio.CancelledError:
+            pass
+
+    async def receive_json(self, content, **kwargs):
+        msg_type = content.get("type")
+        if msg_type == "ping":
+            await self.send_json({"type": "pong"})
+            return
+        if msg_type == "pong":
+            return
+        # Hakuna matukio mengine ya client kwa sasa.
+
+    async def user_event(self, event):
+        """Handler ya broadcast_user_event (ws_broadcast.py)."""
+        await self.send_json({
+            "type": event.get("event_type", "user_event"),
+            "payload": event.get("payload", {}),
+        })

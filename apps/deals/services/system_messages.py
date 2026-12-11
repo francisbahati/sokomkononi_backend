@@ -13,6 +13,8 @@ logger = logging.getLogger(__name__)
 # UI ya mtumiaji inatafsiri kwa `system_code`.
 FALLBACK_TEXT = {
     "RESERVATION_PAID": "Reservation imelipwa. / Reservation paid.",
+    # FIX (B1b): free mode — hakuna malipo, reservation imewashwa.
+    "RESERVATION_ACTIVE": "Mali imehifadhiwa. / Property reserved.",
     "INSPECTION_PASSED": "Ukaguzi umepita. / Inspection passed.",
     "PROOF_SUBMITTED": "Uthibitisho wa malipo umetumwa. / Payment proof submitted.",
     "PROOF_REJECTED": "Muuzaji bado hajapokea malipo. / Seller has not received payment.",
@@ -55,7 +57,7 @@ def post_system_message(*, deal_room_id, code, actor, data=None):
                 updated_at=timezone.now()
             )
 
-            # ✅ MPYA: broadcast ya system message kwa wanachama wa chumba
+            # ✅ broadcast ya system message kwa wanachama wa chumba
             broadcast_new_message(
                 room_id=deal_room_id,
                 message_data={

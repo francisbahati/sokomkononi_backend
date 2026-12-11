@@ -1,3 +1,4 @@
+# apps/transactions/services/reservation.py
 import logging
 from datetime import timedelta
 from decimal import Decimal
@@ -32,8 +33,12 @@ logger = logging.getLogger(__name__)
 
 RESERVATION_PAYMENT_WINDOW_HOURS = 24  # buyer must pay within 24h
 DEFAULT_RESERVATION_HOURS = 48
+# FIX (B5b): free mode = siku 3, sanjari na frontend FREE_RESERVATION_HOURS = 72
+FREE_RESERVATION_HOURS = 72
 DEFAULT_INSPECTION_HOURS = 24
 MAX_INSPECTION_HOURS = 168
+# FIX (B5): free-mode extension cap (saa 720 = siku 30)
+MAX_FREE_EXTENSION_HOURS = 720
 
 # Deprecated: reservations are now charged a per-tier fee configured by
 # the admin (see ReservationTier). Kept only so existing imports do not break.
@@ -259,16 +264,23 @@ def restore_waiting_list_entry(*, reservation):
 
 def _activate_reservation(*, reservation, transaction, payment_reference):
     """
-    Mark a reservation PAID + ACTIVE and reserve the listing.
+    Mark a reservation ACTIVE and reserve the listing.
     Shared by every payment path (free, credits, FimiPay webhook,
     staff manual). The caller holds the locks and validated the state.
+
+    FIX (B1b):
+      - payment_status = NOT_REQUIRED kama deposit_amount == 0 (free)
+        au PAID kama > 0 (credits / FimiPay / staff).
+      - SYSTEM message: RESERVATION_ACTIVE kwa free, RESERVATION_PAID
+        kwa malipo halisi.
+      - reservation_paid_at = None kwenye broadcast kwa free (frontend
+        haipaswi kuonyesha "imelipwa").
 
     Pia:
       - Inabadilisha DealRoom.status → RESERVED
       - Inaunda InspectionPeriod papo hapo (status: ACTIVE)
       - Inabadilisha Transaction.status → INSPECTION
-      - Inatuma notifications (RESERVATION_PAID + INSPECTION_STARTED)
-      - ✅ Inatuma broadcast ya deal update (status=RESERVED)
+      - Inatuma notifications + broadcast ya deal update (status=RESERVED)
     """
     from apps.deals.models import DealRoom
     from ..models import InspectionPeriod
@@ -288,10 +300,16 @@ def _activate_reservation(*, reservation, transaction, payment_reference):
 
     now = timezone.now()
     expires_at = now + timedelta(hours=reservation.duration_hours)
+    is_free = reservation.deposit_amount == Decimal("0.00")
 
-    reservation.payment_status = Reservation.PaymentStatus.PAID
+    # FIX (B1b): tofautisha "imelipwa" na "haikuhitaji malipo"
+    reservation.payment_status = (
+        Reservation.PaymentStatus.NOT_REQUIRED
+        if is_free
+        else Reservation.PaymentStatus.PAID
+    )
     reservation.payment_reference = payment_reference
-    reservation.paid_at = now
+    reservation.paid_at = None if is_free else now
     reservation.starts_at = now
     reservation.expires_at = expires_at
     reservation.status = Reservation.Status.ACTIVE
@@ -320,9 +338,10 @@ def _activate_reservation(*, reservation, transaction, payment_reference):
         pass
 
     # ── Ujumbe wa mfumo kwenye chat (idempotent kwa payment_reference) ──
+    # FIX (B1b): free inatuma RESERVATION_ACTIVE, si RESERVATION_PAID.
     post_system_message(
         deal_room_id=transaction.deal_room_id,
-        code="RESERVATION_PAID",
+        code="RESERVATION_ACTIVE" if is_free else "RESERVATION_PAID",
         actor=transaction.buyer,
         data={"expires_at": expires_at.isoformat(), "key": payment_reference},
     )
@@ -372,7 +391,9 @@ def _activate_reservation(*, reservation, transaction, payment_reference):
         lambda: notify_reservation_paid(reservation=reservation)
     )
 
-    # ✅ MPYA: broadcast ya deal update (status=RESERVED)
+    # ✅ broadcast ya deal update (status=RESERVED)
+    # FIX (B1b): reservation_paid_at = None kwa free (frontend isione
+    # "imelipwa"); reservation_fee_waived = True.
     db_transaction.on_commit(
         lambda: _broadcast_reservation_event(
             transaction,
@@ -388,6 +409,7 @@ def _activate_reservation(*, reservation, transaction, payment_reference):
                     if reservation.expires_at
                     else None
                 ),
+                "reservation_fee_waived": is_free,
             },
         )
     )
@@ -485,10 +507,11 @@ def create_reservation(*, transaction, user, duration_hours=DEFAULT_RESERVATION_
             "Hakuna tiers za reservation zilizo hai. "
             "Wasiliana na admin."
         )
-    elif duration_hours != DEFAULT_RESERVATION_HOURS:
+    # FIX (B5b): free mode = FREE_RESERVATION_HOURS (72), si DEFAULT (48).
+    elif duration_hours != FREE_RESERVATION_HOURS:
         raise ValidationError(
             "Reservation ya bure ni saa "
-            f"{DEFAULT_RESERVATION_HOURS} pekee."
+            f"{FREE_RESERVATION_HOURS} pekee."
         )
 
     fee = calculate_reservation_fee(duration_hours)
@@ -568,7 +591,7 @@ def create_reservation(*, transaction, user, duration_hours=DEFAULT_RESERVATION_
         )
         return reservation
 
-    # ✅ Broadcast ya deal update (reservation imeundwa, inasubiri malipo)
+    # ✅ broadcast ya deal update (reservation imeundwa, inasubiri malipo)
     db_transaction.on_commit(
         lambda: _broadcast_reservation_event(
             transaction,
@@ -598,6 +621,9 @@ def confirm_reservation_payment(*, reservation, payment_reference, user=None):
       - any other reference: staff only (manual confirmation).
     Everything else is paid through FimiPay and confirmed by the webhook,
     never by a reference typed by the client.
+
+    FIX (B2): "free" haipitii hapa — create_reservation inaipa free
+    papo hapo. "free" itarusha ValidationError kwa mtumiaji asiye staff.
     """
     reservation, transaction = _lock_reservation(reservation)
 
@@ -624,9 +650,11 @@ def confirm_reservation_payment(*, reservation, payment_reference, user=None):
             f"credits-{reservation.pk}-{int(timezone.now().timestamp())}"
         )
     elif not (user is not None and user.is_staff):
+        # FIX (B2): "free" na reference nyingine zote zinakataliwa
         raise ValidationError(
             "Malipo ya reservation yanathibitishwa na mfumo baada ya "
-            "kulipa kupitia FimiPay."
+            "kulipa kupitia FimiPay. Reservation ya bure inawashwa "
+            "moja kwa moja na create_reservation."
         )
 
     if Reservation.objects.filter(
@@ -696,7 +724,10 @@ def mark_reservation_paid_from_webhook(*, ref_id, payment_reference):
         Reservation.objects.get(pk=ref_id)
     )
 
-    if reservation.payment_status == Reservation.PaymentStatus.PAID:
+    if reservation.payment_status in (
+        Reservation.PaymentStatus.PAID,
+        Reservation.PaymentStatus.NOT_REQUIRED,
+    ):
         return reservation
 
     if reservation.payment_status == Reservation.PaymentStatus.REFUNDED:
@@ -1200,7 +1231,9 @@ def _apply_extension(*, extension, reservation, transaction, payment_reference):
 
     reservation.duration_hours += hours
     reservation.expires_at = base + timedelta(hours=hours)
-    reservation.deposit_amount = reservation.deposit_amount + extension.fee
+    # FIX (B5): kwa free mode, deposit_amount inabaki 0.00; usiongeze 0.
+    if extension.fee > Decimal("0.00"):
+        reservation.deposit_amount = reservation.deposit_amount + extension.fee
     reservation.save(update_fields=[
         "duration_hours", "expires_at", "deposit_amount", "updated_at",
     ])
@@ -1284,6 +1317,9 @@ def request_reservation_extension(*, reservation, user, additional_hours):
     Unda ombi la extension (PENDING_PAYMENT). Muda lazima uwe tier hai.
     Ada = ada ya tier hiyo. Kama admin amezima ada (0.00) -> inaongezwa
     papo hapo bila malipo.
+
+    FIX (B5): free mode (is_enabled=False) inaruhusu additional_hours
+    yoyote kati ya 1 na MAX_FREE_EXTENSION_HOURS, fee = 0.00.
     """
     reservation, transaction = _lock_reservation(reservation)
 
@@ -1301,16 +1337,27 @@ def request_reservation_extension(*, reservation, user, additional_hours):
     except (TypeError, ValueError):
         raise ValidationError("additional_hours inahitajika (integer).")
 
-    allowed = get_allowed_reservation_hours()
-    if not allowed:
-        raise ValidationError("Hakuna tiers za reservation zilizo hai.")
-    if additional_hours not in allowed:
-        hours_str = ", ".join(str(h) for h in sorted(allowed))
-        raise ValidationError(
-            f"Muda wa kuongeza lazima uwe mmoja wa: {hours_str}."
-        )
-
-    fee = calculate_reservation_fee(additional_hours)
+    # FIX (B5): free mode vs tiers
+    if not is_reservation_fee_enabled():
+        if additional_hours < 1 or additional_hours > MAX_FREE_EXTENSION_HOURS:
+            raise ValidationError(
+                f"Free mode: ongeza kati ya saa 1 na "
+                f"{MAX_FREE_EXTENSION_HOURS}."
+            )
+        fee = Decimal("0.00")
+    else:
+        allowed = get_allowed_reservation_hours()
+        if not allowed:
+            raise ValidationError(
+                "Hakuna tiers za reservation zilizo hai. "
+                "Wasiliana na admin."
+            )
+        if additional_hours not in allowed:
+            hours_str = ", ".join(str(h) for h in sorted(allowed))
+            raise ValidationError(
+                f"Muda wa kuongeza lazima uwe mmoja wa: {hours_str}."
+            )
+        fee = calculate_reservation_fee(additional_hours)
 
     ReservationExtension.objects.filter(
         reservation=reservation,

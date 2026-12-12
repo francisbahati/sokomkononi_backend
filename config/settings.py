@@ -141,7 +141,7 @@ AUTH_PASSWORD_VALIDATORS = [
 ]
 
 # ============================================================
-# CACHE
+# CACHE — Redis kwa cache ya API (fail-open)
 # ============================================================
 _REDIS_CACHE_URL = (
     os.environ.get("REDIS_CACHE_URL")
@@ -151,13 +151,26 @@ _REDIS_CACHE_URL = (
 if _REDIS_CACHE_URL.startswith(("redis://", "rediss://")):
     CACHES = {
         "default": {
-            "BACKEND": "django.core.cache.backends.redis.RedisCache",
+            "BACKEND": "django_redis.cache.RedisCache",
             "LOCATION": _REDIS_CACHE_URL,
+            "TIMEOUT": env_int("CACHE_DEFAULT_TIMEOUT", 300),
+            "KEY_PREFIX": os.environ.get("CACHE_KEY_PREFIX", "smk"),
+            "OPTIONS": {
+                "CLIENT_CLASS": "django_redis.client.DefaultClient",
+                # Fail-open: Redis ikishindwa, cache.get() inarudisha None
+                # badala ya kurusha exception (na kusababisha 500).
+                "IGNORE_EXCEPTIONS": env_bool("CACHE_IGNORE_EXCEPTIONS", True),
+                "CONNECTION_POOL_KWARGS": {
+                    "max_connections": env_int("CACHE_MAX_CONNECTIONS", 100),
+                    "retry_on_timeout": env_bool("CACHE_RETRY_ON_TIMEOUT", True),
+                },
+            },
         }
     }
     if "django_ratelimit" not in INSTALLED_APPS:
         INSTALLED_APPS.append("django_ratelimit")
 else:
+    # Dev / fallback — in-memory (haifanyi kazi multi-worker)
     CACHES = {
         "default": {
             "BACKEND": "django.core.cache.backends.locmem.LocMemCache",
@@ -165,10 +178,13 @@ else:
         }
     }
 
+# Log exceptions zilizopuuzwa (Redis down) ili uzijue kwenye logs.
+DJANGO_REDIS_LOG_IGNORED_EXCEPTIONS = True
+DJANGO_REDIS_LOGGER = "apps.core.redis_logger"
+
 # ============================================================
-# DJANGO CHANNELS (WebSocket) — ✅ MPYA
+# DJANGO CHANNELS (WebSocket)
 # ============================================================
-# Tunatumia Redis hiyo hiyo ya CACHE / Celery — hakuna Redis ya pili.
 _CHANNEL_REDIS_URL = os.environ.get(
     "CHANNEL_REDIS_URL",
     _REDIS_CACHE_URL or "redis://localhost:6379/0",
@@ -180,6 +196,9 @@ if _CHANNEL_REDIS_URL.startswith(("redis://", "rediss://")):
             "BACKEND": "channels_redis.core.RedisChannelLayer",
             "CONFIG": {
                 "hosts": [_CHANNEL_REDIS_URL],
+                "prefix": os.environ.get("CHANNEL_PREFIX", "smk"),
+                "capacity": env_int("CHANNEL_CAPACITY", 1500),
+                "expiry": env_int("CHANNEL_EXPIRY", 60),
             },
         }
     }
@@ -252,7 +271,6 @@ if R2_PUBLIC_ORIGIN:
     _CSP_IMG_SRC.append(R2_PUBLIC_ORIGIN)
     _CSP_MEDIA_SRC.append(R2_PUBLIC_ORIGIN)
 
-# ✅ MPYA — WebSocket wss:// imeongezwa
 _connect_src = [SELF] + [
     o for o in [
         "https://api.sokomkononi.co.tz",
@@ -276,7 +294,6 @@ if DEBUG:
         "ws://127.0.0.1:8000",
     ]
 
-# ⬅️ EXCLUDE_URL_PREFIXES ndani ya CONTENT_SECURITY_POLICY, kama LIST
 CONTENT_SECURITY_POLICY = {
     "EXCLUDE_URL_PREFIXES": ["/api/docs", "/api/schema", "/admin", "/docs"],
     "DIRECTIVES": {
@@ -387,16 +404,11 @@ CSRF_TRUSTED_ORIGINS = list(dict.fromkeys(
 ))
 
 # ---------------- DRF ----------------
-# Cloudflare Turnstile (login/register). Tupu = captcha imezimwa.
 TURNSTILE_SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY", "")
 
 REST_FRAMEWORK = {
-    # Idadi ya proxies mbele ya app (Traefik = 1; Cloudflare + Traefik = 2).
     "NUM_PROXIES": int(os.environ.get("NUM_PROXIES", "2")),
     "URL_FORMAT_OVERRIDE": None,
-    # Admin2FAFlexibleJWTAuthentication = FlexibleJWTAuthentication + ulinzi wa 2FA
-    # kwa staff. DRF inatumia authenticator ya KWANZA tu inayofanikiwa, kwa hiyo
-    # ulinzi uko ndani ya class hii moja — usiongeze class ya pili ya JWT.
     "DEFAULT_AUTHENTICATION_CLASSES": (
         "apps.core.auth.Admin2FAFlexibleJWTAuthentication",
     ),
@@ -448,20 +460,13 @@ SIMPLE_JWT = {
 }
 
 # ---------------- ADMIN 2FA ----------------
-# Staff/superuser hawawezi kutumia API za admin bila 2FA iliyowashwa.
-# Maelezo kamili: apps/core/admin_2fa.py
-ADMIN_REQUIRE_2FA = env_bool("ADMIN_REQUIRE_2FA", True)  # False = dharura tu
-# True = staff asiye na 2FA hawezi hata kusoma (nje ya /api/auth/). Washa baada ya
-# admin wote kuwasha 2FA.
+ADMIN_REQUIRE_2FA = env_bool("ADMIN_REQUIRE_2FA", True)
 ADMIN_2FA_GUARD_READS = env_bool("ADMIN_2FA_GUARD_READS", False)
-# True = token lazima iwe na claim `mfa` (imewekwa baada ya code ya 2FA). Admin
-# walioingia kabla yake wataingia tena mara moja.
 ADMIN_2FA_ENFORCE_TOKEN_CLAIM = env_bool("ADMIN_2FA_ENFORCE_TOKEN_CLAIM", False)
 
-# Django admin (/admin/) haina hatua ya 2FA; ifunge production:
-DJANGO_ADMIN_ENABLED = env_bool("DJANGO_ADMIN_ENABLED", True)   # pendekezo: False
-DJANGO_ADMIN_URL = os.environ.get("DJANGO_ADMIN_URL", "admin")  # pendekezo: njia ya siri
-DJANGO_ADMIN_SUPERUSER_ONLY = env_bool("DJANGO_ADMIN_SUPERUSER_ONLY", False)  # pendekezo: True
+DJANGO_ADMIN_ENABLED = env_bool("DJANGO_ADMIN_ENABLED", True)
+DJANGO_ADMIN_URL = os.environ.get("DJANGO_ADMIN_URL", "admin")
+DJANGO_ADMIN_SUPERUSER_ONLY = env_bool("DJANGO_ADMIN_SUPERUSER_ONLY", False)
 
 # ---------------- SPECTACULAR (SWAGGER) ----------------
 SPECTACULAR_SETTINGS = {
@@ -582,7 +587,6 @@ CELERY_TASK_REJECT_ON_WORKER_LOST = True
 CELERY_WORKER_PREFETCH_MULTIPLIER = 1
 CELERY_TASK_ALWAYS_EAGER = env_bool("CELERY_TASK_ALWAYS_EAGER", False)
 CELERY_TASK_EAGER_PROPAGATES = True
-# Task ya price-drop iko kwenye price_drop.py (si tasks.py), kwa hiyo iingizwe wazi.
 CELERY_IMPORTS = ("apps.listings.price_drop", "apps.searches.alerts")
 
 CELERY_BEAT_SCHEDULE = {
@@ -666,6 +670,8 @@ LOGGING = {
         "celery": {"handlers": ["console"], "level": "INFO", "propagate": False},
         "apps": {"handlers": ["console"], "level": "INFO", "propagate": False},
         "corsheaders": {"handlers": ["console"], "level": "DEBUG", "propagate": False},
+        # Logger maalum kwa django-redis (IGNORE_EXCEPTIONS)
+        "apps.core.redis_logger": {"handlers": ["console"], "level": "WARNING", "propagate": False},
     },
 }
 
@@ -707,6 +713,76 @@ DATA_EXPORT_RETENTION_DAYS = env_int("DATA_EXPORT_RETENTION_DAYS", 7)
 # ADMIN PATH
 # ============================================================
 ADMIN_PATH = os.environ.get("ADMIN_PATH", "/smk-control-9x7k")
+
+# ============================================================
+# HEALTH CHECK — Redis
+# ============================================================
+# Tumia function hii kwenye view ya /health/ (mfano apps/core/views.py):
+#
+#   from django.conf import settings
+#   from django.http import JsonResponse
+#   from django.views.decorators.cache import never_cache
+#
+#   @never_cache
+#   def health(request):
+#       return JsonResponse(settings.health_check_redis())
+#
+# Mfano wa view kamili umo chini ya settings.py (kama comment).
+
+def health_check_redis():
+    """
+    Angalia kama Redis (cache, channel layer, celery) inafanya kazi.
+    Inarudisha dict: {status, cache, channels, celery}.
+    """
+    import json
+    from django.core.cache import cache
+
+    result = {
+        "status": "ok",
+        "cache": "unknown",
+        "channels": "unknown",
+        "celery": "unknown",
+    }
+
+    # ── Cache ──
+    try:
+        cache.set("smk:health:cache", "ok", 10)
+        result["cache"] = "ok" if cache.get("smk:health:cache") == "ok" else "fail"
+    except Exception as exc:
+        result["cache"] = f"fail: {type(exc).__name__}"
+        result["status"] = "degraded"
+
+    # ── Channel layer ──
+    try:
+        from channels.layers import get_channel_layer
+        from asgiref.sync import async_to_sync
+
+        layer = get_channel_layer()
+        if layer is None:
+            result["channels"] = "not configured"
+        else:
+            async_to_sync(layer.group_send)(
+                "smk:health:channels",
+                {"type": "health.check", "text": "ok"},
+            )
+            result["channels"] = "ok"
+    except Exception as exc:
+        result["channels"] = f"fail: {type(exc).__name__}"
+        result["status"] = "degraded"
+
+    # ── Celery ──
+    try:
+        from config.celery import app as celery_app
+        pong = celery_app.control.ping(timeout=1.0)
+        result["celery"] = "ok" if pong else "no workers"
+        if not pong:
+            result["status"] = "degraded"
+    except Exception as exc:
+        result["celery"] = f"fail: {type(exc).__name__}"
+        result["status"] = "degraded"
+
+    return result
+
 
 # ============================================================
 # SILENCE WARNINGS

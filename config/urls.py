@@ -8,6 +8,8 @@ from django.views.generic.base import RedirectView
 from apps.accounts.social_views import SocialLoginView
 from apps.banners.views_admin import AdminPromotionsView
 from apps.core.admin_promotions.views import AdminPromotionActionView
+from apps.core.views import health
+
 
 from drf_spectacular.views import (
     SpectacularAPIView,
@@ -98,6 +100,8 @@ urlpatterns = [
     path("api/admin/content/", include("apps.content.urls_admin")),
     path("api/admin/bundles/", include("apps.bundles.urls_admin")),
 
+    path("health/", health, name="health"),
+    
     path(
         "api/admin/promotions/",
         AdminPromotionsView.as_view(),

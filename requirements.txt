@@ -95,3 +95,4 @@ channels-redis==4.2.1
 daphne==4.1.2
 
 firebase-admin
+django-redis==5.4.0

@@ -32,9 +32,22 @@ IsAdminUser = IsAdminWith2FA
 # HELPERS
 # ============================================================
 def _visible_listings_qs():
+    """
+    Mali zinazoonekana (bila drafts). Zinatumika kwenye orodha za juu
+    (top sellers, most viewed, categories, locations) na growth.
+    """
     return Listing.objects.filter(is_deleted=False).exclude(
         status=Listing.Status.DRAFT,
     )
+
+
+def _all_listings_qs():
+    """
+    Mali zote zisizofutwa, PAMOJA na drafts.
+    Inatumika kwa jumla ya mali na mgawanyo kwa hali (donut) ili
+    jumla ilingane na mgawanyo.
+    """
+    return Listing.objects.filter(is_deleted=False)
 
 
 def _parse_date(s):
@@ -216,20 +229,26 @@ class ReportsView(APIView):
             })
 
         # ── LISTINGS ────────────────────────────────────────
+        # visible_qs  → bila drafts (kwa top lists na growth)
+        # all_qs      → pamoja na drafts (kwa jumla na mgawanyo)
         visible_qs = _visible_listings_qs()
+        all_qs = _all_listings_qs()
 
         if start and end:
             visible_qs_in_range = visible_qs.filter(
                 created_at__gte=start, created_at__lte=end,
             )
+            all_qs_in_range = all_qs.filter(
+                created_at__gte=start, created_at__lte=end,
+            )
         else:
             visible_qs_in_range = visible_qs
+            all_qs_in_range = all_qs
 
-        total_listings = visible_qs_in_range.count()
-        
-        # ✅ Breakdown ya Mali: Inachukua KILA status iliyopo kwenye DB
+        # ✅ Jumla na mgawanyo: pamoja na drafts, ili jumla = jumla ya mgawanyo
+        total_listings = all_qs_in_range.count()
         listings_breakdown = dict(
-            visible_qs_in_range.values_list("status")
+            all_qs_in_range.values_list("status")
             .annotate(c=Count("id"))
             .values_list("status", "c")
         )
@@ -250,7 +269,7 @@ class ReportsView(APIView):
             deals_qs = deals_qs.filter(created_at__gte=start, created_at__lte=end)
 
         total_deals = deals_qs.count()
-        
+
         # ✅ Breakdown ya Deals: Inachukua KILA status iliyopo kwenye DB
         deals_breakdown = dict(
             deals_qs.values_list("status")
@@ -271,7 +290,7 @@ class ReportsView(APIView):
 
         # 1. Hesabu kwa mkono (Defensive Fallback) - Inahakikisha vyanzo vinajulikana
         revenue_by_stream = {}
-        
+
         try:
             # Listing Fee
             ls_sum = ListingFee.objects.filter(payment_status="PAID").aggregate(s=Sum("amount"))["s"] or 0
@@ -300,7 +319,7 @@ class ReportsView(APIView):
             # Success Fee
             success_sum = SuccessFeePayment.objects.filter(payment_status="PAID").aggregate(s=Sum("amount"))["s"] or 0
             if success_sum > 0: revenue_by_stream["success"] = float(success_sum)
-            
+
             # Jumla
             total_revenue = sum(revenue_by_stream.values())
 
@@ -410,7 +429,7 @@ class ReportsView(APIView):
             "period": period,
             "from": date_from,
             "to": date_to,
-            
+
             # USERS
             "totalUsers": user_stats["totalUsers"],
             "usersBreakdown": users_breakdown,
@@ -579,7 +598,7 @@ class ReportsExportView(APIView):
                 rev_streams = fees_data.get("by_type", {})
             except Exception:
                 pass
-                
+
         stream_labels = {
             "listing": "Listing Fee", "reservation": "Reservation Fee",
             "boost": "Boost", "leading": "Leading", "advertise": "Advertisement",
@@ -591,10 +610,10 @@ class ReportsExportView(APIView):
             if amount > 0:
                 label = stream_labels.get(key.lower(), key.replace("_", " ").title())
                 writer.writerow([f"  - {label}", f"TZS {float(amount):,.0f}"])
-        
+
         if not rev_streams:
             writer.writerow(["(Hakuna vyanzo vya mapato vilivyorekodiwa)", "-"])
-            
+
         writer.writerow([])
 
         # ORODHA ZA JUU
@@ -745,7 +764,7 @@ class ReportsExportView(APIView):
         # 4. MAPATO
         elements.append(Paragraph("<b>4. Mapato kwa Njia</b>", styles["Heading2"]))
         rev_streams = data.get("revenueByStream", {})
-        
+
         if not rev_streams:
             try:
                 from .services.revenue import calculate_financial_dashboard
@@ -862,7 +881,7 @@ class ReportsExportView(APIView):
                 rev_streams = fees_data.get("by_type", {})
             except Exception:
                 pass
-                
+
         stream_labels = {
             "listing": "Listing Fee", "reservation": "Reservation Fee",
             "boost": "Boost", "leading": "Leading", "advertise": "Advertisement",

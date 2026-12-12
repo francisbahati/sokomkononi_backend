@@ -43,6 +43,7 @@ from .serializers import (
 from .services.notifications import (
     notify_deal_room_cancelled,
     notify_deal_room_created,
+    notify_new_message,
     notify_new_offer,
     notify_offer_accepted,
     notify_offer_rejected,
@@ -73,6 +74,34 @@ def _log(request, action, target="", target_id=None, details="", params=None):
         )
 
 
+def _notify_new_message_safe(deal_room, msg):
+    """Arifa ya ujumbe mpya. Haivunji kutuma ujumbe ikishindwa."""
+    try:
+        notify_new_message(deal_room=deal_room, message=msg)
+    except Exception:
+        logger.exception(
+            "Failed to notify new deal message: room=%s msg=%s",
+            deal_room.pk, getattr(msg, "pk", None),
+        )
+
+
+def _mark_message_notifications_read(deal_room, user):
+    """Mpokeaji amefungua room — funga arifa ya ujumbe ya room hii."""
+    try:
+        from apps.notifications.models import Notification
+        Notification.objects.filter(
+            recipient=user,
+            notification_type=Notification.NotificationType.MESSAGE_RECEIVED,
+            related_object_type="DealRoom",
+            related_object_id=deal_room.pk,
+            is_read=False,
+        ).update(is_read=True, read_at=timezone.now())
+    except Exception:
+        logger.exception(
+            "Failed to mark message notifications read: %s", deal_room.pk,
+        )
+
+
 def _mark_messages_read(deal_room, user):
     """
     Ujumbe wa mwenzake ambao haujasomwa unawekewa `read_at`. Inaitwa
@@ -85,7 +114,7 @@ def _mark_messages_read(deal_room, user):
             return 0
         if user.id not in (deal_room.buyer_id, deal_room.seller_id):
             return 0
-        return (
+        marked = (
             DealMessage.objects
             .filter(
                 deal_room=deal_room,
@@ -96,6 +125,8 @@ def _mark_messages_read(deal_room, user):
             .exclude(sender=user)
             .update(read_at=timezone.now())
         )
+        _mark_message_notifications_read(deal_room, user)
+        return marked
     except Exception:
         logger.exception(
             "Failed to mark deal messages read: %s", deal_room.pk,
@@ -384,6 +415,9 @@ class DealRoomViewSet(viewsets.ModelViewSet):
                     "offer_amount": None,
                 },
             )
+        )
+        transaction.on_commit(
+            lambda: _notify_new_message_safe(deal_room, msg)
         )
 
         return Response(

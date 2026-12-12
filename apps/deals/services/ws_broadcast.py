@@ -123,6 +123,16 @@ def _send_push_to_counterparty(deal_room_id, sender_id, title, body, url):
         if recipient is None:
             return
 
+        # Mnunuzi anafungua deals kupitia /dashboard/buyer/deals,
+        # muuzaji kupitia /dashboard/deals (ona _deal_kwargs kwenye
+        # notifications.py). Bila hili, push ya mnunuzi inapeleka njia mbaya.
+        if (
+            recipient.id == deal_room.buyer_id
+            and url
+            and url.startswith("/dashboard/deals")
+        ):
+            url = url.replace("/dashboard/deals", "/dashboard/buyer/deals", 1)
+
         result = send_push_to_user(
             user=recipient,
             title=title,

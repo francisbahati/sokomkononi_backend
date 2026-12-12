@@ -1,4 +1,5 @@
 # apps/deals/services/notifications.py
+from django.utils import timezone
 from django.utils.translation import gettext as _, override
 
 from apps.notifications.models import Notification
@@ -134,6 +135,79 @@ def notify_new_offer(*, deal_room, offer):
             priority=Notification.Priority.HIGH,
             **_deal_kwargs(deal_room, recipient),
         )
+
+
+def notify_new_message(*, deal_room, message):
+    """
+    Arifa ya ujumbe/picha mpya kwa mpokeaji (upande wa pili).
+
+    Arifa MOJA tu kwa room hadi mpokeaji aisome: ujumbe ukiendelea kuja
+    wakati arifa ya awali bado haijasomwa, tunasasisha arifa hiyo
+    (ujumbe wa mwisho + muda) badala ya kuunda mpya. Mpokeaji akifungua
+    room (`mark-read`), arifa inafungwa na ujumbe unaofuata unaleta mpya.
+    """
+    if message.sender_id == deal_room.buyer_id:
+        recipient = deal_room.seller
+        sender_role_key = "buyer"
+    elif message.sender_id == deal_room.seller_id:
+        recipient = deal_room.buyer
+        sender_role_key = "seller"
+    else:
+        return None
+
+    lang = user_lang(recipient)
+    is_sw = lang == "sw"
+    text = (message.text or "").strip()
+    if text:
+        preview = text if len(text) <= 117 else text[:117] + "..."
+    elif message.attachment:
+        preview = "📎 Picha" if is_sw else "📎 Photo"
+    else:
+        return None
+
+    listing_title = deal_room.listing.title
+    if is_sw:
+        role = "Mnunuzi" if sender_role_key == "buyer" else "Muuzaji"
+        title = "Ujumbe Mpya"
+        body = (
+            f"{role} ametuma ujumbe kwenye Deal Room ya "
+            f"'{listing_title}': {preview}"
+        )
+    else:
+        role = "The buyer" if sender_role_key == "buyer" else "The seller"
+        title = "New Message"
+        body = (
+            f"{role} sent a message in the Deal Room for "
+            f"'{listing_title}': {preview}"
+        )
+
+    existing = (
+        Notification.objects
+        .filter(
+            recipient=recipient,
+            notification_type=Notification.NotificationType.MESSAGE_RECEIVED,
+            related_object_type="DealRoom",
+            related_object_id=deal_room.id,
+            is_read=False,
+        )
+        .order_by("-created_at")
+        .first()
+    )
+    if existing:
+        now = timezone.now()
+        Notification.objects.filter(pk=existing.pk).update(
+            title=title, message=body, created_at=now, updated_at=now,
+        )
+        return existing
+
+    return create_notification(
+        recipient=recipient,
+        notification_type=Notification.NotificationType.MESSAGE_RECEIVED,
+        title=title,
+        message=body,
+        priority=Notification.Priority.NORMAL,
+        **_deal_kwargs(deal_room, recipient),
+    )
 
 
 def notify_offer_accepted(*, deal_room, offer):

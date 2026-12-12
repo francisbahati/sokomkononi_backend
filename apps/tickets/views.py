@@ -6,8 +6,6 @@ from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from django.utils.translation import gettext as _, override
 
-from datetime import timedelta
-
 from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
@@ -212,7 +210,6 @@ class TicketViewSet(viewsets.GenericViewSet):
                 user=request.user,
                 user_name=request.user.name,
                 user_email=request.user.email or "",
-                sla_deadline=timezone.now() + timedelta(hours=24),
                 # Deal Report context (null kama haipo)
                 deal_room_id=deal_room_id or None,
                 reported_user_id=reported_user_id or None,
@@ -445,7 +442,7 @@ class TicketViewSet(viewsets.GenericViewSet):
         if new_status == Ticket.Status.RESOLVED and not ticket.resolved_at:
             ticket.resolved_at = timezone.now()
         if new_status == Ticket.Status.OPEN:
-            # Reopen: futa resolved_at ili SLA ihesabiwe upya
+            # Reopen: futa resolved_at
             ticket.resolved_at = None
         ticket.save(update_fields=["status", "resolved_at", "updated_at"])
 

@@ -76,19 +76,6 @@ class Ticket(SoftDeleteModel):
 
     resolved_at = models.DateTimeField(null=True, blank=True)
 
-    # ── SLA: muda wa mwisho wa kujibu (saa 24 baada ya kuundwa) ──
-    sla_deadline = models.DateTimeField(
-        null=True,
-        blank=True,
-        db_index=True,
-        verbose_name="Muda wa mwisho wa kujibu",
-    )
-    sla_reminded_at = models.DateTimeField(
-        null=True,
-        blank=True,
-        verbose_name="Muda wa ukumbusho wa SLA",
-    )
-
     # ── Deal Report context (kama category=DEAL_REPORT) ──
     deal_room = models.ForeignKey(
         "deals.DealRoom",
@@ -139,10 +126,6 @@ class Ticket(SoftDeleteModel):
             models.Index(
                 fields=["user", "status"],
                 name="ticket_user_status_idx",
-            ),
-            models.Index(
-                fields=["sla_deadline", "status"],
-                name="ticket_sla_deadline_idx",
             ),
             models.Index(
                 fields=["category", "created_at"],

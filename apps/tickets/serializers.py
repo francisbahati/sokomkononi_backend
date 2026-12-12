@@ -48,7 +48,6 @@ class TicketMessageSerializer(serializers.ModelSerializer):
 class TicketSerializer(serializers.ModelSerializer):
     messages = TicketMessageSerializer(many=True, read_only=True)
     attachments = TicketAttachmentSerializer(many=True, read_only=True)
-    sla_overdue = serializers.SerializerMethodField()
     deal_room_id = serializers.IntegerField(source="deal_room.id", read_only=True)
     reported_user_id = serializers.IntegerField(source="reported_user.id", read_only=True)
 
@@ -62,8 +61,7 @@ class TicketSerializer(serializers.ModelSerializer):
             "user", "user_name", "user_email",
             "category", "priority", "status",
             "assigned_to", "assigned_to_name",
-            "resolved_at", "sla_deadline", "sla_reminded_at",
-            "sla_overdue",
+            "resolved_at",
             # ── Deal Report context ──
             "deal_room_id", "reported_user_id", "reported_user_name",
             "reporter_role", "report_reason",
@@ -74,20 +72,11 @@ class TicketSerializer(serializers.ModelSerializer):
         read_only_fields = [
             "id", "code", "user", "user_name", "user_email",
             "assigned_to", "assigned_to_name", "resolved_at",
-            "sla_deadline", "sla_reminded_at", "sla_overdue",
             "deal_room_id", "reported_user_id", "reported_user_name",
             "reporter_role", "report_reason",
             "messages", "attachments", "action_url",
             "created_at", "updated_at",
         ]
-
-    def get_sla_overdue(self, obj):
-        from django.utils import timezone
-        if not obj.sla_deadline:
-            return False
-        if obj.status in (Ticket.Status.RESOLVED, Ticket.Status.CLOSED):
-            return False
-        return timezone.now() > obj.sla_deadline
 
     def get_action_url(self, obj):
         """

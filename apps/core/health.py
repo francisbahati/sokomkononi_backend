@@ -3,32 +3,63 @@ from django.core.cache import cache
 from django.db import connection
 from django.http import JsonResponse
 from django.utils import timezone
+from django.views.decorators.cache import never_cache
 
 
-def health(request):
+def _check_database():
+    """Rudisha 'ok' au ujumbe wa kosa."""
     try:
         with connection.cursor() as c:
             c.execute("SELECT 1")
             c.fetchone()
+        return "ok"
     except Exception as exc:
-        return JsonResponse({"status": "unhealthy", "db": str(exc)}, status=503)
-    return JsonResponse({"status": "ok", "time": timezone.now().isoformat()})
+        return str(exc)
 
 
-def health_deep(request):
-    out = {"status": "ok"}
-    try:
-        with connection.cursor() as c:
-            c.execute("SELECT 1")
-            c.fetchone()
-        out["database"] = "ok"
-    except Exception as exc:
-        out["database"] = str(exc)
-        out["status"] = "degraded"
+def _check_redis():
+    """Rudisha 'ok' au ujumbe wa kosa (write + read kupitia cache)."""
     try:
         cache.set("__health__", "1", 5)
-        out["redis"] = "ok" if cache.get("__health__") == "1" else "read_failed"
+        return "ok" if cache.get("__health__") == "1" else "read_failed"
     except Exception as exc:
-        out["redis"] = str(exc)
-        out["status"] = "degraded"
-    return JsonResponse(out, status=200 if out["status"] == "ok" else 503)
+        return str(exc)
+
+
+@never_cache
+def health(request):
+    """
+    Ukaguzi wa haraka: database + Redis.
+    Ikiwa kimoja kimefeli -> 503 (status "unhealthy").
+    """
+    db = _check_database()
+    redis = _check_redis()
+    ok = db == "ok" and redis == "ok"
+    return JsonResponse(
+        {
+            "status": "ok" if ok else "unhealthy",
+            "database": db,
+            "redis": redis,
+            "time": timezone.now().isoformat(),
+        },
+        status=200 if ok else 503,
+    )
+
+
+@never_cache
+def health_deep(request):
+    """
+    Sawa na health() lakini hali ni "degraded" badala ya "unhealthy".
+    Imehifadhiwa kwa ajili ya URL zilizopo tayari.
+    """
+    db = _check_database()
+    redis = _check_redis()
+    ok = db == "ok" and redis == "ok"
+    return JsonResponse(
+        {
+            "status": "ok" if ok else "degraded",
+            "database": db,
+            "redis": redis,
+        },
+        status=200 if ok else 503,
+    )

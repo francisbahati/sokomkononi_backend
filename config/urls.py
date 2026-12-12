@@ -8,7 +8,7 @@ from django.views.generic.base import RedirectView
 from apps.accounts.social_views import SocialLoginView
 from apps.banners.views_admin import AdminPromotionsView
 from apps.core.admin_promotions.views import AdminPromotionActionView
-from apps.core.views import health
+from apps.core.health import health, health_deep
 
 
 from drf_spectacular.views import (

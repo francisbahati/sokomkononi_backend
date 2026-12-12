@@ -491,7 +491,6 @@ class DealRoomViewSet(viewsets.ModelViewSet):
             user=request.user,
             user_name=request.user.name,
             user_email=request.user.email or "",
-            sla_deadline=timezone.now() + timedelta(hours=24),
             deal_room=deal_room,
             reported_user=reported_user,
             reported_user_name=reported_user.name,

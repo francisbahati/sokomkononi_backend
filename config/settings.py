@@ -611,7 +611,6 @@ CELERY_BEAT_SCHEDULE = {
     "expire-stale-success-fee": {"task": "finance.expire_stale_success_fee", "schedule": crontab(hour=3, minute=15)},
     "waiting-list-expire-notified": {"task": "waiting_list.expire_notified", "schedule": crontab(minute="*/15")},
     "announcements-flush-scheduled": {"task": "announcements.flush_scheduled", "schedule": crontab(minute="*/5")},
-    "tickets-send-sla-reminders": {"task": "tickets.send_sla_reminders", "schedule": crontab(minute=0)},
     "expire-stale-listings": {
         "task": "listings.expire_stale_listings",
         "schedule": crontab(hour=2, minute=0),

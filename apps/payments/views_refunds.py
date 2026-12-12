@@ -13,7 +13,7 @@ from .serializers import RefundSerializer
 from .refunds import mark_refund_completed, mark_refund_failed
 
 
-class RefundViewSet(viewsets.ModelViewSet):
+class RefundViewSet(viewsets.ReadOnlyModelViewSet):
     """
     GET    /api/payments/refunds/              → list (admin)
     GET    /api/payments/refunds/{id}/         → detail
@@ -72,6 +72,11 @@ class RefundViewSet(viewsets.ModelViewSet):
     @action(detail=True, methods=["post"], url_path="fail")
     def fail(self, request, pk=None):
         refund = self.get_object()
+        if refund.status == Refund.Status.COMPLETED:
+            return Response(
+                {"detail": "Refund imekwisha kulipwa; haiwezi kuwekwa Imeshindwa."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
         admin_note = (request.data.get("admin_note") or "").strip()
 
         refund = mark_refund_failed(refund, admin_note=admin_note)

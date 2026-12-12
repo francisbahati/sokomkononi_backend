@@ -6,6 +6,7 @@ from rest_framework.response import Response
 from apps.core.mixins import SoftDeleteViewSetMixin
 
 from .models import Notification
+from .side_rules import filter_by_side
 from .serializers import (
     NotificationCreateSerializer,
     NotificationSerializer,
@@ -15,6 +16,18 @@ from .services.notification import (
     mark_all_notifications_as_read,
     mark_notification_as_read,
 )
+
+
+def _audience_param(request):
+    """?audience=user|admin -> 'user' | 'admin' | None"""
+    a = (request.query_params.get("audience") or "").strip().lower()
+    return a if a in ("user", "admin") else None
+
+
+def _side_param(request):
+    """?side=buyer|seller -> 'buyer' | 'seller' | None"""
+    v = (request.query_params.get("side") or "").strip().lower()
+    return v if v in ("buyer", "seller") else None
 
 
 class NotificationViewSet(
@@ -106,6 +119,9 @@ class NotificationViewSet(
         if audience:
             notifications = notifications.filter(audience=audience.lower())
 
+        # ?side=buyer|seller -> arifa za side hiyo + "both"
+        notifications = filter_by_side(notifications, _side_param(request))
+
         # ?unread=true -> only unread
         unread = request.query_params.get("unread")
         if unread and unread.lower() in ("1", "true", "yes"):
@@ -185,6 +201,7 @@ class NotificationViewSet(
     def mark_all_read(self, request):
         updated_count = mark_all_notifications_as_read(
             user=request.user,
+            audience=_audience_param(request),
         )
 
         return Response(
@@ -277,6 +294,8 @@ class NotificationViewSet(
     def unread_count(self, request):
         count = get_unread_notification_count(
             user=request.user,
+            audience=_audience_param(request),
+            side=_side_param(request),
         )
 
         return Response(
@@ -297,6 +316,10 @@ class NotificationViewSet(
             .filter(is_read=False)
             .order_by("-created_at")
         )
+        audience = _audience_param(request)
+        if audience:
+            notifications = notifications.filter(audience=audience)
+        notifications = filter_by_side(notifications, _side_param(request))
 
         page = self.paginate_queryset(notifications)
 
@@ -317,7 +340,7 @@ class NotificationViewSet(
     @action(
         detail=False,
         methods=["get"],
-        url_path="priority/<str:priority>",
+        url_path=r"priority/(?P<priority>[^/.]+)",
     )
     def by_priority(self, request, priority=None):
         valid_priorities = {

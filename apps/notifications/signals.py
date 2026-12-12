@@ -83,14 +83,20 @@ def _notify_admin(ntype, title, message="", **extra):
         from .services.notification import push_directly
 
         action_url = extra.get("action_url", "")
-        for admin in admins:
+        for admin, notif in zip(admins, created):
             transaction.on_commit(
-                lambda a=admin: push_directly(
+                lambda a=admin, n=notif: push_directly(
                     recipient=a,
                     title=title,
                     message=message,
                     notification_type=ntype,
                     action_url=action_url,
+                    extra={
+                        "notification_id": n.pk,
+                        "related_object_type": extra.get("related_object_type"),
+                        "related_object_id": extra.get("related_object_id"),
+                        "audience": "admin",
+                    },
                 )
             )
     except Exception:

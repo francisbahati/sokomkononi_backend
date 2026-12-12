@@ -23,9 +23,10 @@ logger = logging.getLogger(__name__)
 # ============================================================
 def _get_promotion_info(obj, type_key):
     """
-    Rudisha dict { user, amount_paid, payment_reference } kwa promotion.
+    Rudisha dict { user, amount_paid, payment_reference, listing_id }.
     """
     user = None
+    listing_id = getattr(obj, "listing_id", None)
     amount_paid = Decimal("0.00")
     payment_reference = ""
 
@@ -51,6 +52,7 @@ def _get_promotion_info(obj, type_key):
     elif type_key == "reservation":
         txn = getattr(obj, "transaction", None)
         user = getattr(txn, "buyer", None) if txn else None
+        listing_id = getattr(txn, "listing_id", None) if txn else None
         amount_paid = Decimal(
             str(getattr(obj, "deposit_amount", 0) or 0)
         )
@@ -61,13 +63,27 @@ def _get_promotion_info(obj, type_key):
         reservation = getattr(obj, "reservation", None)
         txn = getattr(reservation, "transaction", None) if reservation else None
         user = getattr(txn, "buyer", None) if txn else None
+        listing_id = getattr(txn, "listing_id", None) if txn else None
         amount_paid = Decimal(str(getattr(obj, "fee", 0) or 0))
         payment_reference = getattr(obj, "payment_reference", "") or ""
+
+    # Refund ya pesa halisi tu: promotion lazima iwe imelipwa (PAID).
+    # PENDING/FAILED hazina pesa ya kurejesha.
+    if type_key in ("boost", "leading", "advertise"):
+        pay_status = getattr(obj, "payment_status", None)
+        if pay_status is not None and str(pay_status).upper() != "PAID":
+            amount_paid = Decimal("0.00")
+        # Zilizolipwa kwa credits au bure hazina pesa ya kurejesha
+        # (boost inaweka payment_reference "credits_..." / "free-...").
+        ref = str(getattr(obj, "payment_reference", "") or "").lower()
+        if ref.startswith(("credits", "free")):
+            amount_paid = Decimal("0.00")
 
     return {
         "user": user,
         "amount_paid": amount_paid,
         "payment_reference": payment_reference,
+        "listing_id": listing_id,
     }
 
 
@@ -124,6 +140,7 @@ def refund_promotion(obj, type_key, reason=""):
     refund = Refund.objects.create(
         promotion_type=type_key.upper(),
         promotion_id=obj.pk,
+        listing_id=info["listing_id"],
         user=info["user"],
         amount_paid=info["amount_paid"],
         amount_refunded=Decimal("0.00"),
@@ -190,6 +207,19 @@ def mark_refund_completed(refund, processed_by=None, admin_note="", method=None)
     return refund
 
 
+def _promotion_model(promotion_type):
+    if promotion_type == "BOOST":
+        from apps.boosting.models import ListingBoost
+        return ListingBoost
+    if promotion_type == "LEADING":
+        from apps.leading_fees.models import ListingLeading
+        return ListingLeading
+    if promotion_type == "ADVERTISE":
+        from apps.banners.models import BannerAd
+        return BannerAd
+    return None
+
+
 def _sync_source_after_refund(refund):
     """
     Refund ya RESERVATION/EXTENSION ikikamilika, weka chanzo chake kuwa
@@ -221,6 +251,16 @@ def _sync_source_after_refund(refund):
                 refunded_at=now,
                 updated_at=now,
             )
+        elif refund.promotion_type in (
+            Refund.PromotionType.BOOST,
+            Refund.PromotionType.LEADING,
+            Refund.PromotionType.ADVERTISE,
+        ):
+            Model = _promotion_model(refund.promotion_type)
+            if Model is not None:
+                Model.objects.filter(
+                    pk=refund.promotion_id, payment_status="PAID",
+                ).update(payment_status="REFUNDED")
     except Exception:
         logger.exception(
             "Failed to sync source after refund #%s", refund.pk,
@@ -320,7 +360,7 @@ def _notify_user_refund_completed(refund):
 # ============================================================
 # MARK REFUND FROM WEBHOOK
 # ============================================================
-def mark_refund_completed_from_webhook(ref_id, payment_reference=""):
+def mark_refund_completed_from_webhook(ref_id, payment_reference="", reason=""):
     """
     Inaitwa na FimiPay webhook kama refund imekamilika.
     """

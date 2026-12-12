@@ -100,9 +100,14 @@ def send_fcm_to_user(
     body,
     url="",
     notification_type="",
+    extra=None,
 ):
     """
     Tuma kwa simu zote zinazotumika za mtumiaji.
+
+    `extra` (dict, hiari): data ya ziada kwa mobile, mfano
+    notification_id, related_object_type, related_object_id, side,
+    audience. Thamani None/"" zinarukwa; zote zinabadilishwa kuwa string.
 
     Inarudisha idadi ya simu zilizofanikiwa (int). Haitupi exception
     kwa makosa ya FCM; inarudisha 0 au idadi ya waliofanikiwa.
@@ -129,6 +134,10 @@ def send_fcm_to_user(
         "url": str(url or ""),
         "type": str(notification_type or ""),
     }
+    for key, value in (extra or {}).items():
+        if value is None or value == "":
+            continue
+        data[str(key)] = str(value)
 
     sent = 0
     dead = []

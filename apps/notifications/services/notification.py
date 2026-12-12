@@ -189,6 +189,9 @@ def create_notification(
     # Tumia on_commit ili kuzuia kushindwa kwa channel kuathiri DB write.
     try:
         from django.db import transaction as _tx
+        from ..side_rules import effective_side
+
+        _eff_side = effective_side(side, notification_type, related_object_type)
         _tx.on_commit(
             lambda: send_notification_via_channels(
                 recipient=recipient,
@@ -196,6 +199,11 @@ def create_notification(
                 title=title,
                 message=message,
                 action_url=action_url,
+                notification_id=notification.pk,
+                related_object_type=related_object_type,
+                related_object_id=related_object_id,
+                side=_eff_side,
+                audience=audience,
             )
         )
     except Exception:
@@ -245,7 +253,7 @@ def send_notification_via_channels(
     return results
 
 
-def _push_all(*, recipient, title, message, notification_type="", action_url=""):
+def _push_all(*, recipient, title, message, notification_type="", action_url="", extra=None):
     """
     Tuma push kwa vifaa vyote vya mtumiaji:
       - web (Service Worker, pywebpush)
@@ -280,6 +288,7 @@ def _push_all(*, recipient, title, message, notification_type="", action_url="")
             body=message,
             url=url,
             notification_type=notification_type,
+            extra=extra,
         )
     except Exception:
         logger.exception("[notif:push] fcm failed")
@@ -287,7 +296,7 @@ def _push_all(*, recipient, title, message, notification_type="", action_url="")
     return sent_total > 0
 
 
-def push_directly(*, recipient, title, message="", notification_type="", action_url=""):
+def push_directly(*, recipient, title, message="", notification_type="", action_url="", extra=None):
     """
     Push (web + simu) bila kuangalia prefs wala `_NOTIFICATION_TYPE_MAP`.
 
@@ -300,6 +309,7 @@ def push_directly(*, recipient, title, message="", notification_type="", action_
         message=message,
         notification_type=notification_type,
         action_url=action_url,
+        extra=extra,
     )
 
 
@@ -348,6 +358,13 @@ def _send_via_channel(*, channel, recipient, title, message, notification_type=N
             message=message,
             notification_type=notification_type,
             action_url=kwargs.get("action_url", ""),
+            extra={
+                k: kwargs.get(k)
+                for k in (
+                    "notification_id", "related_object_type",
+                    "related_object_id", "side", "audience",
+                )
+            },
         )
 
     return False
@@ -369,19 +386,30 @@ def mark_notification_as_read(*, notification, user):
     return notification
 
 
-def mark_all_notifications_as_read(*, user):
+def mark_all_notifications_as_read(*, user, audience=None):
+    """
+    Soma zote za mtumiaji. `audience` ("user" | "admin") ikitolewa,
+    inasoma za audience hiyo tu (bell ya admin isiguse za user, na kinyume).
+    """
     now = timezone.now()
-    return (
-        Notification.objects
-        .filter(recipient=user, is_read=False)
-        .update(is_read=True, read_at=now, updated_at=now)
-    )
+    qs = Notification.objects.filter(recipient=user, is_read=False)
+    if audience:
+        qs = qs.filter(audience=audience)
+    return qs.update(is_read=True, read_at=now, updated_at=now)
 
 
-def get_unread_notification_count(*, user):
-    return Notification.objects.filter(
-        recipient=user, is_read=False,
-    ).count()
+def get_unread_notification_count(*, user, audience=None, side=None):
+    """
+    Idadi ya unread. `audience` na `side` ni hiari; side ikitolewa
+    ("buyer" | "seller") inahesabu za side hiyo + "both".
+    """
+    from ..side_rules import filter_by_side
+
+    qs = Notification.objects.filter(recipient=user, is_read=False)
+    if audience:
+        qs = qs.filter(audience=audience)
+    qs = filter_by_side(qs, side)
+    return qs.count()
 
 
 # ============================================================
@@ -446,14 +474,20 @@ def create_notification_for_admins(
 
     try:
         from django.db import transaction as _tx
-        for admin in admin_list:
+        for admin, notif in zip(admin_list, created):
             _tx.on_commit(
-                lambda a=admin: push_directly(
+                lambda a=admin, n=notif: push_directly(
                     recipient=a,
                     title=title,
                     message=message,
                     notification_type=notification_type,
                     action_url=action_url,
+                    extra={
+                        "notification_id": n.pk,
+                        "related_object_type": related_object_type,
+                        "related_object_id": related_object_id,
+                        "audience": "admin",
+                    },
                 )
             )
     except Exception:

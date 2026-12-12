@@ -62,6 +62,11 @@ class BannerAd(models.Model):
 
     active = models.BooleanField(default=True, verbose_name="Hai")
 
+    # Admin pause/cancel: pause inatumia paused_by_admin (active inabaki
+    # True); cancel inaweka active=False.
+    paused_by_admin = models.BooleanField(default=False)
+    admin_note = models.TextField(blank=True)
+
     created_at = models.DateTimeField(auto_now_add=True)
     expires_at = models.DateTimeField(
         null=True, blank=True, verbose_name="Inaisha",

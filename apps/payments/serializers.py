@@ -79,7 +79,7 @@ class RefundSerializer(serializers.ModelSerializer):
     class Meta:
         model = Refund
         fields = [
-            "id", "promotion_type", "promotion_id",
+            "id", "promotion_type", "promotion_id", "listing_id",
             "user", "user_name",
             "user_phone", "user_email", "user_payment_method",
             "amount_paid", "amount_refunded",
@@ -89,7 +89,7 @@ class RefundSerializer(serializers.ModelSerializer):
             "created_at", "processed_at", "completed_at",
         ]
         read_only_fields = [
-            "id", "created_at", "processed_at", "completed_at",
+            "id", "listing_id", "created_at", "processed_at", "completed_at",
             "user_name", "user_phone", "user_email",
             "user_payment_method", "processed_by_name",
         ]

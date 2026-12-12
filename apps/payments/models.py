@@ -177,6 +177,13 @@ class Refund(models.Model):
     promotion_id = models.PositiveBigIntegerField(
         verbose_name="ID ya promotion",
     )
+    # Listing ya promotion (kwa kulinganisha na kadi za Promotions).
+    listing_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="ID ya listing",
+    )
 
     # ── Mtumiaji ───────────────────────────────────────────
     user = models.ForeignKey(

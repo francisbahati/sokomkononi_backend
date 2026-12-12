@@ -1,10 +1,12 @@
 from rest_framework import serializers
 
 from .models import Notification
+from .side_rules import effective_side
 
 
 class NotificationSerializer(serializers.ModelSerializer):
     action_url = serializers.SerializerMethodField()
+    effective_side = serializers.SerializerMethodField()
 
     class Meta:
         model = Notification
@@ -16,6 +18,7 @@ class NotificationSerializer(serializers.ModelSerializer):
             "priority",
             "audience",
             "side",
+            "effective_side",
             "is_read",
             "read_at",
             "related_object_type",
@@ -25,6 +28,13 @@ class NotificationSerializer(serializers.ModelSerializer):
         ]
 
         read_only_fields = fields
+
+    def get_effective_side(self, obj):
+        """
+        Side halisi ya kuonyesha ("buyer" | "seller" | "both").
+        Web na mobile zitumie hii badala ya kunakili kanuni za side.
+        """
+        return effective_side(obj.side, obj.notification_type, obj.related_object_type)
 
     def get_action_url(self, obj):
         """

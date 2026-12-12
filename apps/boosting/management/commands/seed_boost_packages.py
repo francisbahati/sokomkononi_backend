@@ -1,10 +1,11 @@
 from django.core.management.base import BaseCommand
+from django.db import transaction
 
 from apps.boosting.models import BoostPackage
 
 
 class Command(BaseCommand):
-    help = "Creates or updates the default SokoMkononi boost packages."
+    help = "Seeds the default SokoMkononi boost packages into an empty table."
 
     PACKAGES = [
         {
@@ -37,34 +38,19 @@ class Command(BaseCommand):
         },
     ]
 
+    @transaction.atomic
     def handle(self, *args, **options):
-        for package_data in self.PACKAGES:
-            package, created = BoostPackage.objects.update_or_create(
-                name=package_data["name"],
-                defaults={
-                    "duration_hours": package_data["duration_hours"],
-                    "price": package_data["price"],
-                    "description": package_data["description"],
-                    "ordering": package_data["ordering"],
-                    "is_active": True,
-                },
-            )
+        # Entrypoint inaendesha command hii kila server inapowaka, kwa hiyo
+        # isiguse chochote kama packages zipo (hata zilizofutwa kwa soft delete).
+        # Mabadiliko ya admin (is_active, bei, jina n.k.) yanabaki.
+        if BoostPackage.all_objects.exists():
+            self.stdout.write("Boost packages zipo tayari, seed imerukwa.")
+            return
 
-            if created:
-                self.stdout.write(
-                    self.style.SUCCESS(
-                        f"Created: {package.name}"
-                    )
-                )
-            else:
-                self.stdout.write(
-                    self.style.SUCCESS(
-                        f"Updated: {package.name}"
-                    )
-                )
+        for package_data in self.PACKAGES:
+            package = BoostPackage.objects.create(is_active=True, **package_data)
+            self.stdout.write(self.style.SUCCESS(f"Created: {package.name}"))
 
         self.stdout.write(
-            self.style.SUCCESS(
-                "Boost packages seeded successfully."
-            )
+            self.style.SUCCESS("Boost packages seeded successfully.")
         )

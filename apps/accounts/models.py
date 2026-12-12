@@ -306,6 +306,10 @@ class OTPVerification(models.Model):
             "PASSWORD_RESET_EMAIL",
             "Password Reset (Email)",
         )
+        DELETE_ACCOUNT_EMAIL = (
+            "DELETE_ACCOUNT_EMAIL",
+            "Delete Account (Email)",
+        )
 
     identifier = models.CharField(
         max_length=254,

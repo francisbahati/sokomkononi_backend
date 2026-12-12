@@ -1,0 +1,12 @@
+Habari {{ name }},
+
+Umeomba kufuta akaunti yako ya SokoMkononi. Msimbo wako wa uthibitisho ni:
+
+{{ otp }}
+
+Msimbo huu unaisha baada ya dakika 10. Usimpe mtu yeyote.
+
+Kama hukuomba kufuta akaunti, puuza barua hii na ubadilishe nenosiri lako
+(au tumia "Umesahau nenosiri") ili kulinda akaunti yako.
+
+— SokoMkononi

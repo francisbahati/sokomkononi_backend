@@ -46,6 +46,18 @@ def _log(request, action, target="", target_id=None, details="", params=None):
         logger.exception("audit failed: %s", action)
 
 
+def _sync_user_verified(user):
+    """Weka User.is_verified sawa na uwepo wa ombi lililoidhinishwa."""
+    has = VerificationRequest.objects.filter(
+        user=user,
+        status=VerificationRequest.Status.APPROVED,
+        is_deleted=False,
+    ).exists()
+    if user.is_verified != has:
+        user.is_verified = has
+        user.save(update_fields=["is_verified", "updated_at"])
+
+
 class VerificationViewSet(viewsets.GenericViewSet):
     """
     User verification requests (SELLER, BUYER only).
@@ -178,6 +190,20 @@ class VerificationViewSet(viewsets.GenericViewSet):
         serializer = VerificationCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
+
+        # Aliyeshathibitishwa hahitaji kutuma ombi tena.
+        if VerificationRequest.objects.filter(
+            user=request.user,
+            status=VerificationRequest.Status.APPROVED,
+            is_deleted=False,
+        ).exists():
+            return Response(
+                {
+                    "detail": "Tayari umethibitishwa. Huhitaji kutuma ombi tena.",
+                    "code": "already_verified",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # Kuzuia maombi mawili ya PENDING ya aina moja kwa mtumiaji mmoja.
         # UniqueConstraint kwenye DB inalinda, lakini hapa tunatoa
@@ -667,6 +693,20 @@ class VerificationViewSet(viewsets.GenericViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
+        # Mmiliki hawezi kufuta ombi lililoidhinishwa (angepoteza beji kisha
+        # kuomba tena). Admin pekee ndiye anaweza.
+        if (
+            obj.status == VerificationRequest.Status.APPROVED
+            and not request.user.is_staff
+        ):
+            return Response(
+                {
+                    "detail": "Huwezi kufuta ombi lililoidhinishwa.",
+                    "code": "cannot_delete_approved",
+                },
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
         # ✅ Audit kabla ya soft-delete (baada ya delete, obj bado ipo
         # lakini is_deleted=True; tunataka log iwe na id)
         _log(
@@ -681,7 +721,11 @@ class VerificationViewSet(viewsets.GenericViewSet):
             },
         )
 
+        was_approved = obj.status == VerificationRequest.Status.APPROVED
         obj.delete(by=request.user, reason="Verification request removed")
+        if was_approved:
+            # Admin akifuta ombi lililoidhinishwa, beji iondolewe kama hakuna lingine
+            _sync_user_verified(obj.user)
         return Response(
             {"detail": "Ombi limewekwa kwenye kikapu."},
             status=status.HTTP_200_OK,

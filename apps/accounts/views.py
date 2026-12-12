@@ -16,6 +16,7 @@ from rest_framework.views import APIView
 from rest_framework_simplejwt.exceptions import TokenError
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .reauth import ReauthError, require_reauth
 from .session_tracking import drop_session, record_session
 
 from .models import (
@@ -355,6 +356,19 @@ class ChangePasswordView(APIView):
         responses={200: OpenApiResponse(description="Nenosiri limebadilishwa.")},
     )
     def post(self, request):
+        # Waliojisajili kwa Google/Apple hawana nenosiri la sasa la kuthibitisha.
+        if not request.user.has_usable_password():
+            return Response(
+                {
+                    "detail": (
+                        "Akaunti yako haina nenosiri (uliingia kwa Google/Apple). "
+                        "Tumia \"Umesahau nenosiri\" kuweka nenosiri."
+                    ),
+                    "code": "no_password",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = ChangePasswordSerializer(
             data=request.data, context={"request": request},
         )
@@ -403,6 +417,16 @@ class DeleteAccountView(APIView):
         },
     )
     def post(self, request):
+        if request.user.is_staff or request.user.is_superuser:
+            raise ReauthError(
+                "Akaunti za Admin haziwezi kufutwa kupitia UI.",
+                "admin_not_allowed",
+                status.HTTP_403_FORBIDDEN,
+            )
+
+        # Nenosiri (au OTP ya barua pepe kwa Google/Apple) + 2FA kama imewashwa.
+        require_reauth(request.user, request.data)
+
         delete_user_account(
             user=request.user,
             actor=request.user,

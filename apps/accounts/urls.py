@@ -8,6 +8,7 @@ from rest_framework_simplejwt.views import TokenRefreshView
 from .session_tracking import rotate_session
 
 from .social_views import SocialLoginView
+from .views_reauth import DeleteAccountOTPView
 from .views_2fa import (
     DataExportView,
     RevokeOtherSessionsView,
@@ -115,6 +116,11 @@ urlpatterns = [
         "delete-account/",
         DeleteAccountView.as_view(),
         name="delete-account",
+    ),
+    path(
+        "delete-account/request-otp/",
+        DeleteAccountOTPView.as_view(),
+        name="delete-account-request-otp",
     ),
 
     # ---------------- 2FA ----------------

@@ -136,6 +136,9 @@ class ProfileSerializer(serializers.ModelSerializer):
     bio = serializers.SerializerMethodField()
     location = serializers.SerializerMethodField()
     current_role = serializers.SerializerMethodField()
+    has_password = serializers.SerializerMethodField()
+    two_factor_enabled = serializers.SerializerMethodField()
+    is_verified = serializers.SerializerMethodField()
 
     class Meta:
         model = User
@@ -146,6 +149,7 @@ class ProfileSerializer(serializers.ModelSerializer):
             "role",
             "bio", "location",
             "current_role",
+            "has_password", "two_factor_enabled",
         ]
         read_only_fields = [
             "id", "email", "date_joined", "is_verified", "email_verified",
@@ -153,7 +157,32 @@ class ProfileSerializer(serializers.ModelSerializer):
             "avatar", "role",
             "bio", "location",
             "current_role",
+            "has_password", "two_factor_enabled",
         ]
+
+    def get_is_verified(self, obj):
+        """
+        Beji ya "Verified" inaonekana TU kama mtumiaji ametuma ombi na
+        likaidhinishwa (VerificationRequest APPROVED). Haitegemei field ghafi
+        ya User.is_verified, ambayo inaweza kuwa True bila ombi lolote.
+        """
+        try:
+            from apps.verifications.models import VerificationRequest
+            return VerificationRequest.objects.filter(
+                user=obj,
+                status=VerificationRequest.Status.APPROVED,
+                is_deleted=False,
+            ).exists()
+        except Exception:
+            return False
+
+    def get_has_password(self, obj):
+        # False kwa waliojisajili kwa Google/Apple (hawana nenosiri)
+        return obj.has_usable_password()
+
+    def get_two_factor_enabled(self, obj):
+        t = getattr(obj, "totp", None)
+        return bool(t and t.enabled)
 
     def validate_phone(self, value):
         value = (value or "").strip()
@@ -401,10 +430,10 @@ class NotificationPreferenceSerializer(serializers.ModelSerializer):
     class Meta:
         model = NotificationPreference
         fields = [
-            "email_deals", "email_messages",
+            "email_deals", "email_properties", "email_messages",
             "email_promotions", "email_newsletter",
             "sms_deals", "sms_messages", "sms_promotions",
-            "push_deals", "push_messages", "push_promotions",
+            "push_deals", "push_properties", "push_messages", "push_promotions",
             "updated_at",
         ]
         read_only_fields = ["updated_at"]

@@ -100,6 +100,9 @@ def send_otp_email(*, user, otp, purpose="register"):
     if purpose == "register":
         subject = _("SokoMkononi — Nambari yako ya uthibitisho")
         template = "otp_verification"
+    elif purpose == "delete_account":
+        subject = _("SokoMkononi — Thibitisha kufuta akaunti")
+        template = "delete_account_otp"
     else:
         subject = _("SokoMkononi — Kubadilisha nenosiri")
         template = "password_reset"

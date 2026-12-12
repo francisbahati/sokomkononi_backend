@@ -15,6 +15,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 from rest_framework_simplejwt.tokens import RefreshToken
 
+from .serializers import ProfileSerializer
 from .session_tracking import record_session
 from .tokens import create_2fa_challenge_token
 
@@ -40,20 +41,9 @@ def _issue_jwt(user, request=None):
     return {
         "access": str(refresh.access_token),
         "refresh": str(refresh),
-        "user": {
-            "id": user.id,
-            "name": user.name,
-            "email": user.email,
-            "phone": user.phone,
-            "is_staff": user.is_staff,
-            "is_superuser": user.is_superuser,
-            "account_type": user.account_type,
-            "is_verified": getattr(user, "is_verified", False),
-            "email_verified": getattr(user, "email_verified", False),
-            "role": "Admin" if user.is_staff or user.is_superuser else (
-                "Seller" if user.account_type == "BUSINESS" else "Buyer"
-            ),
-        },
+        # Payload ile ile ya /auth/me/ (has_password, two_factor_enabled,
+        # is_verified halisi n.k.) ili web/mobile zisihitaji kuiomba tena.
+        "user": ProfileSerializer(user).data,
     }
 
 

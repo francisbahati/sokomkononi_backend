@@ -17,7 +17,13 @@ class SoftDeleteModel(models.Model):
           FK remain alive. Use `on_delete=PROTECT` on any child
           that must never be orphaned.
         - `hard_delete()` bypasses the soft path entirely.
+        - Set `soft_delete_enabled = False` on a model that must NOT go to
+          the recycle bin (e.g. Lead). Its `delete()` then removes the row
+          permanently, straight away.
     """
+
+    # Weka False kwenye model isiyohitaji recycle bin → delete() ni ya kudumu.
+    soft_delete_enabled = True
 
     is_deleted = models.BooleanField(default=False, db_index=True)
 
@@ -42,6 +48,9 @@ class SoftDeleteModel(models.Model):
         default_manager_name = "objects"
 
     def delete(self, using=None, keep_parents=False, *, by=None, reason=""):
+        if not self.soft_delete_enabled:
+            return self.hard_delete(using=using, keep_parents=keep_parents)
+
         if self.is_deleted:
             return (0, {})
 

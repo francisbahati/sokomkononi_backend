@@ -1,10 +1,17 @@
+from django.db.models import ProtectedError
 from django.shortcuts import get_object_or_404
 from rest_framework import status
 from rest_framework.decorators import action
-from rest_framework.exceptions import PermissionDenied
+from rest_framework.exceptions import APIException, PermissionDenied
 from rest_framework.response import Response
 
 from .admin_2fa import is_staff_with_2fa, require_admin_2fa
+
+
+class InUseConflict(APIException):
+    status_code = status.HTTP_409_CONFLICT
+    default_detail = "Haiwezi kufutwa — inatumika mahali pengine."
+    default_code = "protected"
 
 
 class SoftDeleteViewSetMixin:
@@ -14,7 +21,12 @@ class SoftDeleteViewSetMixin:
         reason = ""
         if hasattr(self.request, "data") and isinstance(self.request.data, dict):
             reason = self.request.data.get("reason", "")
-        instance.delete(by=self.request.user, reason=reason)
+        try:
+            instance.delete(by=self.request.user, reason=reason)
+        except ProtectedError:
+            # Inatokea tu kwa model zenye soft_delete_enabled = False
+            # (hard delete) ambazo zina watoto wa PROTECT.
+            raise InUseConflict()
 
     def _can_restore(self, instance):
         user = self.request.user

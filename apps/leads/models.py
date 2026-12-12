@@ -10,7 +10,12 @@ class Lead(SoftDeleteModel):
     """
     A buyer's enquiry about a listing. Created automatically when a
     DealRoom is opened between a buyer and seller for that listing.
+
+    Leads are NOT kept in the recycle bin: when a seller deletes one it is
+    removed permanently right away (see SoftDeleteModel.soft_delete_enabled).
     """
+
+    soft_delete_enabled = False
 
     class Status(models.TextChoices):
         NEW = "NEW", "New"

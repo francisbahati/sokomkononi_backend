@@ -46,11 +46,13 @@ logger = logging.getLogger(__name__)
 #
 _NOTIFICATION_TYPE_MAP = {
     # ── Listings — deals ──────────────────────────────────
-    "LISTING_CREATED":    ("email", "deals"),
-    "LISTING_APPROVED":   ("email", "deals"),
-    "LISTING_REJECTED":   ("email", "deals"),
-    "LISTING_DELETED":    ("email", "deals"),
-    "LISTING_RESTORED":   ("email", "deals"),
+    # Kategoria "properties" ndiyo toggle ya "Mali / Listings" kwenye
+    # Profile -> Taarifa (email_properties / push_properties).
+    "LISTING_CREATED":    ("email", "properties"),
+    "LISTING_APPROVED":   ("email", "properties"),
+    "LISTING_REJECTED":   ("email", "properties"),
+    "LISTING_DELETED":    ("email", "properties"),
+    "LISTING_RESTORED":   ("email", "properties"),
 
     # ── Listing moderation flow — deals ───────────────────
     "LISTING_NEEDS_EDIT":        ("push", "deals"),
@@ -89,8 +91,8 @@ _NOTIFICATION_TYPE_MAP = {
 
     # ── Messages / alerts — push only (angalia _PUSH_ONLY_TYPES)
     "MESSAGE_RECEIVED": ("push", "deals"),
-    "PRICE_DROP":       ("push", "deals"),
-    "SEARCH_ALERT":     ("push", "deals"),
+    "PRICE_DROP":       ("push", "properties"),
+    "SEARCH_ALERT":     ("push", "properties"),
 
     # ── Boost — promotions ────────────────────────────────
     "BOOST_ACTIVATED": ("email", "promotions"),

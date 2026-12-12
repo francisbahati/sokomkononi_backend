@@ -438,6 +438,8 @@ class NotificationPreference(models.Model):
         related_name="notification_preferences",
     )
     email_deals = models.BooleanField(default=True)
+    # Toggle ya "Mali / Listings" kwenye Profile -> Taarifa
+    email_properties = models.BooleanField(default=True)
     email_messages = models.BooleanField(default=True)
     email_promotions = models.BooleanField(default=False)
     email_newsletter = models.BooleanField(default=True)
@@ -445,6 +447,7 @@ class NotificationPreference(models.Model):
     sms_messages = models.BooleanField(default=False)
     sms_promotions = models.BooleanField(default=False)
     push_deals = models.BooleanField(default=True)
+    push_properties = models.BooleanField(default=True)
     push_messages = models.BooleanField(default=True)
     push_promotions = models.BooleanField(default=False)
     updated_at = models.DateTimeField(auto_now=True)

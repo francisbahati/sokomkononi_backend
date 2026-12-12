@@ -5,8 +5,8 @@ from django.db import migrations, models
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("banners", "REKEBISHA_HAPA"),
-    ]
+    ('banners', '0008_alter_bannerad_payment_status'),
+]
     operations = [
         migrations.AddField(
             model_name="bannerad",

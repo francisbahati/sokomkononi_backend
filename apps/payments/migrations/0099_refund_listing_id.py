@@ -28,7 +28,7 @@ def backfill_listing_id(apps, schema_editor):
 
 class Migration(migrations.Migration):
     dependencies = [
-        ("payments", "REKEBISHA_HAPA"),
+        ("payments", "0006_payout_cancelled"),
     ]
     operations = [
         migrations.AddField(

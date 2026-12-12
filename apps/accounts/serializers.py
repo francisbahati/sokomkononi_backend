@@ -162,10 +162,16 @@ class ProfileSerializer(serializers.ModelSerializer):
 
     def get_is_verified(self, obj):
         """
-        Beji ya "Verified" inaonekana TU kama mtumiaji ametuma ombi na
-        likaidhinishwa (VerificationRequest APPROVED). Haitegemei field ghafi
-        ya User.is_verified, ambayo inaweza kuwa True bila ombi lolote.
+        Beji ya "Verified" inaonekana:
+          - kwa admin/staff: kila wakati (beji ya nafasi yao, haihitaji ombi).
+          - kwa watumiaji wa kawaida: TU kama kuna VerificationRequest APPROVED.
+
+        Haitegemei field ghafi ya User.is_verified, ambayo inaweza kuwa True
+        bila ombi lolote (data ya zamani, create_superuser n.k.).
         """
+        if getattr(obj, "is_staff", False) or getattr(obj, "is_superuser", False):
+            return True
+
         try:
             from apps.verifications.models import VerificationRequest
             return VerificationRequest.objects.filter(
@@ -211,6 +217,9 @@ class ProfileSerializer(serializers.ModelSerializer):
         """
         Rudisha role ya mtumiaji kwa sasa: 'seller', 'buyer', 'both', 'neither'.
         Inahesabiwa kutoka listings + deals.
+
+        Admin anarudishiwa 'neither' (hana listings/deals); beji yake
+        haitegemei role. `role` field inarudisha 'Admin' kwa admin.
         """
         try:
             from apps.listings.models import Listing
@@ -253,9 +262,8 @@ class AdminUserSerializer(serializers.ModelSerializer):
     """
     Serializer kwa admin users list (/api/admin/users/).
     - role inahesabiwa kutoka listings + deals.
-    - is_verified inatokana na VerificationRequest ya APPROVED
-      (sio User.is_verified field — hiyo inawekwa True wakati wa
-      registration, ambayo ni kosa).
+    - is_verified: admin/staff -> True kila wakati; wengine -> TU
+      ikiwa kuna VerificationRequest ya APPROVED.
     """
     role = serializers.SerializerMethodField()
     is_seller = serializers.SerializerMethodField()
@@ -294,13 +302,19 @@ class AdminUserSerializer(serializers.ModelSerializer):
 
     def get_is_verified(self, obj):
         """
-        Verified TU ikiwa kuna VerificationRequest ya APPROVED.
+        Verified:
+          - admin/staff: kila wakati (beji ya nafasi yao).
+          - wengine: TU ikiwa kuna VerificationRequest ya APPROVED.
         """
+        if getattr(obj, "is_staff", False) or getattr(obj, "is_superuser", False):
+            return True
+
         try:
             from apps.verifications.models import VerificationRequest
             return VerificationRequest.objects.filter(
                 user=obj,
                 status=VerificationRequest.Status.APPROVED,
+                is_deleted=False,
             ).exists()
         except Exception:
             return False

@@ -47,7 +47,18 @@ def _log(request, action, target="", target_id=None, details="", params=None):
 
 
 def _sync_user_verified(user):
-    """Weka User.is_verified sawa na uwepo wa ombi lililoidhinishwa."""
+    """
+    Weka User.is_verified sawa na uwepo wa ombi lililoidhinishwa.
+
+    Admin/staff: beji ni ya nafasi yao — haihesabiwi kutoka
+    VerificationRequest. Hakikisha ipo True.
+    """
+    if getattr(user, "is_staff", False) or getattr(user, "is_superuser", False):
+        if not user.is_verified:
+            user.is_verified = True
+            user.save(update_fields=["is_verified", "updated_at"])
+        return
+
     has = VerificationRequest.objects.filter(
         user=user,
         status=VerificationRequest.Status.APPROVED,
@@ -187,6 +198,18 @@ class VerificationViewSet(viewsets.GenericViewSet):
         responses={201: VerificationRequestSerializer},
     )
     def create(self, request):
+        # Admin/staff wana beji tayari — hawahitaji kutuma ombi la verification.
+        if getattr(request.user, "is_staff", False) or getattr(
+            request.user, "is_superuser", False
+        ):
+            return Response(
+                {
+                    "detail": "Akaunti za admin zina beji tayari. Huhitaji kutuma ombi.",
+                    "code": "admin_already_verified",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         serializer = VerificationCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -286,17 +309,17 @@ class VerificationViewSet(viewsets.GenericViewSet):
                     VerificationRequest.Type.SELLER,
                     VerificationRequest.Type.BUYER,
                 ):
-                    target_user.is_verified = True
-                    target_user.save(
-                        update_fields=["is_verified", "updated_at"],
-                    )
+                    # Tumia sync moja — inaheshimu admin na inahesabu
+                    # kutoka VerificationRequest (sio kuweka True moja kwa moja).
+                    _sync_user_verified(target_user)
                     logger.info(
-                        "[verifications] user %s marked as verified "
-                        "(type=%s)", target_user.id, obj.type,
+                        "[verifications] synced is_verified for user %s "
+                        "(type=%s, now=%s)", target_user.id, obj.type,
+                        target_user.is_verified,
                     )
             except Exception as exc:
                 logger.warning(
-                    "[verifications] failed to update user.is_verified "
+                    "[verifications] failed to sync user.is_verified "
                     "for request %s: %s", obj.id, exc,
                 )
 
@@ -489,7 +512,6 @@ class VerificationViewSet(viewsets.GenericViewSet):
         try:
             if default_storage.exists(file_name):
                 f = default_storage.open(file_name, "rb")
-                # ✅ Audit trail ya ufikiaji wa document nyeti
                 _log(
                     request,
                     action="verification.document_streamed",
@@ -569,135 +591,108 @@ class VerificationViewSet(viewsets.GenericViewSet):
                 {"detail": "Document haipatikani."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-
-        # Check the file exists BEFORE returning a signed URL.
-        if doc.file:
-            from django.core.files.storage import default_storage
-            _exists = False
-            try:
-                if default_storage.exists(doc.file.name):
-                    _exists = True
-            except Exception:
-                logger.exception(
-                    "[verifications] default_storage.exists() failed "
-                    "for doc %s", doc.pk,
-                )
-            if not _exists:
-                try:
-                    _exists = doc.file.storage.exists(doc.file.name)
-                except Exception:
-                    logger.exception(
-                        "[verifications] doc.file.storage.exists() failed "
-                        "for doc %s", doc.pk,
-                    )
-                    _exists = True
-            if not _exists:
-                return Response(
-                    {"ok": False, "file_missing": True,
-                     "code": "file_missing",
-                     "document_id": doc.pk,
-                     "detail": "Faili haipatikani kwenye hifadhi. "
-                               "Huenda ilifutwa au haikupakiwa."},
-                    status=status.HTTP_404_NOT_FOUND,
-                )
-
-        serializer = VerificationDocumentSerializer(
-            doc, context={"request": request},
+        return Response(
+            VerificationDocumentSerializer(
+                doc, context={"request": request},
+            ).data,
         )
-        return Response(serializer.data)
 
     # ══════════════════════════════════════════════════════════
-    # UPLOAD document
+    # DOCUMENT UPLOAD — multipart
     # ══════════════════════════════════════════════════════════
     @action(
         detail=True, methods=["post"], url_path="documents",
         parser_classes=[MultiPartParser, FormParser],
     )
     def upload_document(self, request, pk=None):
+        """
+        Pakia document mpya kwa ombi. Mmiliki au admin pekee.
+
+        POST /api/verifications/{request_id}/documents/
+        multipart: file=<file>
+        """
         obj = get_object_or_404(self.get_queryset(), pk=pk)
-        if obj.status != VerificationRequest.Status.PENDING:
+
+        # Ruhusu mmiliki au admin pekee.
+        if obj.user_id != request.user.id and not request.user.is_staff:
             return Response(
-                {"detail": "Ombi hili halipokei nyaraka mpya."},
+                {"detail": "Hauna ruhusa ya kupakia document kwenye ombi hili."},
+                status=status.HTTP_403_FORBIDDEN,
+            )
+
+        # Ombi lililokataliwa au lililofutwa haliwezi kupokea documents.
+        if obj.is_deleted:
+            return Response(
+                {"detail": "Ombi hili limefutwa."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
-        f = request.FILES.get("file")
-        if not f:
+        if obj.status == VerificationRequest.Status.REJECTED:
             return Response(
-                {"detail": "Faili linahitajika."},
+                {"detail": "Ombi hili limekataliwa. Omba jipya."},
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-        from apps.core.image_utils import validate_image
-
-        if f.content_type == "application/pdf":
-            if f.size > 10 * 1024 * 1024:
-                return Response(
-                    {"detail": "Faili haiwezi kuzidi 10MB."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-            # ✅ Soma header mara moja, kisha seek(0)
-            header = f.read(5)
-            f.seek(0)
-            if header != b"%PDF-":
-                return Response(
-                    {"detail": "Faili si PDF halali."},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
-        else:
-            ok, err = validate_image(
-                f, max_bytes=10 * 1024 * 1024, field="file",
+        file = request.FILES.get("file")
+        if not file:
+            return Response(
+                {"detail": "Faili inahitajika (field: 'file')."},
+                status=status.HTTP_400_BAD_REQUEST,
             )
-            if not ok:
-                return Response(
-                    {"detail": err},
-                    status=status.HTTP_400_BAD_REQUEST,
-                )
+
+        # Kagua aina na ukubwa
+        max_bytes = 10 * 1024 * 1024  # 10 MB
+        if file.size > max_bytes:
+            return Response(
+                {"detail": "Faili ni kubwa mno (kikomo MB 10)."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        allowed = (
+            "image/jpeg", "image/png", "image/webp", "image/gif",
+            "application/pdf",
+        )
+        if getattr(file, "content_type", None) not in allowed:
+            return Response(
+                {"detail": "Aina ya faili haikubaliki. Tumia picha au PDF."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         doc = VerificationDocument.objects.create(
             request=obj,
-            file=f,
-            name=f.name[:255],
+            file=file,
+            name=getattr(file, "name", "") or "",
         )
 
-        # ✅ Audit trail
         _log(
             request,
             action="verification.document_uploaded",
             target="VerificationDocument",
             target_id=doc.pk,
             params={
-                "request_id": obj.id,
-                "filename": doc.name,
-                "size": getattr(f, "size", None),
-                "content_type": f.content_type,
+                "request_id": obj.pk,
+                "file_name": doc.name,
+                "size": file.size,
+                "content_type": file.content_type,
             },
         )
 
         return Response(
-            {
-                "id": doc.id,
-                "name": doc.name,
-                "uploaded_at": doc.uploaded_at,
-            },
+            VerificationDocumentSerializer(
+                doc, context={"request": request},
+            ).data,
             status=status.HTTP_201_CREATED,
         )
 
     # ══════════════════════════════════════════════════════════
-    # DELETE
+    # DESTROY — owner or admin
     # ══════════════════════════════════════════════════════════
     def destroy(self, request, pk=None):
         obj = get_object_or_404(self.get_queryset(), pk=pk)
-        if obj.user_id != request.user.id and not request.user.is_staff:
-            return Response(
-                {"detail": "Huna ruhusa."},
-                status=status.HTTP_403_FORBIDDEN,
-            )
 
-        # Mmiliki hawezi kufuta ombi lililoidhinishwa (angepoteza beji kisha
-        # kuomba tena). Admin pekee ndiye anaweza.
+        # Mmiliki hawezi kufuta ombi lililoidhinishwa.
         if (
-            obj.status == VerificationRequest.Status.APPROVED
-            and not request.user.is_staff
+            obj.user_id == request.user.id
+            and obj.status == VerificationRequest.Status.APPROVED
         ):
             return Response(
                 {
@@ -707,26 +702,25 @@ class VerificationViewSet(viewsets.GenericViewSet):
                 status=status.HTTP_403_FORBIDDEN,
             )
 
-        # ✅ Audit kabla ya soft-delete (baada ya delete, obj bado ipo
-        # lakini is_deleted=True; tunataka log iwe na id)
+        target_user = obj.user
+        was_approved = obj.status == VerificationRequest.Status.APPROVED
+
         _log(
             request,
             action="verification.deleted",
             target="VerificationRequest",
-            target_id=obj.id,
+            target_id=obj.pk,
             params={
-                "name": f"{obj.type} - {obj.subject}",
-                "status": obj.status,
-                "by": "admin" if request.user.is_staff else "owner",
+                "type": obj.type,
+                "subject": obj.subject,
+                "was_approved": was_approved,
             },
         )
 
-        was_approved = obj.status == VerificationRequest.Status.APPROVED
-        obj.delete(by=request.user, reason="Verification request removed")
+        obj.delete(by=request.user, reason="Deleted by owner/admin")
+
+        # Kama ombi lilikuwa APPROVED, sawazisha beji ya mtumiaji.
         if was_approved:
-            # Admin akifuta ombi lililoidhinishwa, beji iondolewe kama hakuna lingine
-            _sync_user_verified(obj.user)
-        return Response(
-            {"detail": "Ombi limewekwa kwenye kikapu."},
-            status=status.HTTP_200_OK,
-        )
+            _sync_user_verified(target_user)
+
+        return Response(status=status.HTTP_204_NO_CONTENT)

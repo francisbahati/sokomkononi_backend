@@ -49,6 +49,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return qs.filter(
                 active=True,
+                paused_by_admin=False,
                 expires_at__gt=timezone.now(),
             )
 
@@ -61,10 +62,19 @@ class BannerAdViewSet(viewsets.ModelViewSet):
             return qs.filter(seller=user)
 
         if not user.is_authenticated:
-            return qs.filter(active=True, expires_at__gt=timezone.now())
+            return qs.filter(
+                active=True,
+                paused_by_admin=False,
+                expires_at__gt=timezone.now(),
+            )
 
         return qs.filter(
-            Q(seller=user) | Q(active=True, expires_at__gt=timezone.now())
+            Q(seller=user)
+            | Q(
+                active=True,
+                paused_by_admin=False,
+                expires_at__gt=timezone.now(),
+            )
         ).distinct()
 
     def create(self, request, *args, **kwargs):

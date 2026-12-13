@@ -1,13 +1,4 @@
 # apps/banners/views.py
-#
-# Marekebisho:
-#  - Banner ni tangazo analolipia MUUZAJI. Staff hawawezi kuiwasha/kuilipia
-#    kwa niaba ya muuzaji (pay) — ni muuzaji mwenyewe tu.
-#  - create(): HAKUNA kizuizi cha is_staff. Staff aliye muuzaji anaweza
-#    kutangaza mali ZAKE kama muuzaji yeyote; services.create_banner_ad
-#    tayari inakataa mali isiyo ya mtumiaji huyo.
-#  - Staff bado wanaweza kuona, kughairi (cancel) na kuondoa (destroy)
-#    banner kwa moderation.
 from apps.core.permissions import IsAdminOrReadOnly as IsAdminOrReadOnly2FA
 from apps.core.admin_2fa import IsAdminWith2FA
 from datetime import timedelta
@@ -30,7 +21,6 @@ from .serializers import (
 )
 
 
-# Staff/superuser + 2FA (angalia apps/core/admin_2fa.py)
 IsAdminOrReadOnly = IsAdminOrReadOnly2FA
 
 
@@ -46,36 +36,26 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         user = self.request.user
         qs = BannerAd.objects.select_related("listing", "seller", "package")
 
-        if not user or not user.is_authenticated:
-            return qs.filter(
-                active=True,
-                paused_by_admin=False,
-                expires_at__gt=timezone.now(),
-            )
+        # Public: hai TU (active=True, haijapausiwa, haijaisha)
+        public_filter = Q(
+            active=True,
+            paused_by_admin=False,
+            expires_at__gt=timezone.now(),
+        )
 
+        if not user or not user.is_authenticated:
+            return qs.filter(public_filter)
+
+        # Admin: ona ZOTE (paused, cancelled, expired) — admin panel
+        # inahitaji kuona paused ili ku-resume.
         if user.is_staff:
             return qs
 
         if self.action in ("destroy", "partial_update", "update"):
-            if not user.is_authenticated:
-                return BannerAd.objects.none()
             return qs.filter(seller=user)
 
-        if not user.is_authenticated:
-            return qs.filter(
-                active=True,
-                paused_by_admin=False,
-                expires_at__gt=timezone.now(),
-            )
-
-        return qs.filter(
-            Q(seller=user)
-            | Q(
-                active=True,
-                paused_by_admin=False,
-                expires_at__gt=timezone.now(),
-            )
-        ).distinct()
+        # Muuzaji: zake + public hai
+        return qs.filter(Q(seller=user) | public_filter).distinct()
 
     def create(self, request, *args, **kwargs):
         serializer = BannerAdCreateSerializer(
@@ -96,7 +76,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
             status=status.HTTP_201_CREATED,
         )
 
-    # ── NEW: status ya banner kwa listing ──────────────────────
     @action(
         detail=False,
         methods=["get"],
@@ -104,7 +83,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         permission_classes=[permissions.IsAuthenticated],
     )
     def listing_status(self, request, listing_id=None):
-        """GET /api/banners/status/<listing_id>/"""
         from apps.listings.models import Listing
 
         listing = Listing.objects.filter(pk=listing_id).first()
@@ -126,7 +104,9 @@ class BannerAdViewSet(viewsets.ModelViewSet):
             .order_by("-created_at")
         )
         active = ads.filter(
-            active=True, expires_at__gt=timezone.now(),
+            active=True,
+            paused_by_admin=False,
+            expires_at__gt=timezone.now(),
         ).first()
         pending = ads.filter(payment_status="PENDING").first()
 
@@ -139,7 +119,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
             "can_create_new": not active and not pending,
         })
 
-    # ── NEW: cancel pending banner ─────────────────────────────
     @action(
         detail=True,
         methods=["post"],
@@ -147,7 +126,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         permission_classes=[permissions.IsAuthenticated],
     )
     def cancel(self, request, pk=None):
-        """POST /api/banners/<pk>/cancel/"""
         banner = BannerAd.objects.filter(pk=pk).first()
         if not banner:
             return Response(
@@ -182,7 +160,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
                 {"detail": "Haipatikani."},
                 status=status.HTTP_404_NOT_FOUND,
             )
-        # Muuzaji pekee ndiye analipia/kuwasha banner yake (staff hapana).
         if banner.seller_id != request.user.id:
             return Response(
                 {"detail": "Huna ruhusa."},
@@ -200,9 +177,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
 
         payment_reference = (request.data.get("payment_reference") or "").strip()
 
-        # ============================================================
         # FREE branch
-        # ============================================================
         if payment_reference == "free":
             try:
                 from apps.advertisement_fees.models import AdvertisementFeeConfig
@@ -249,9 +224,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_200_OK,
             )
 
-        # ============================================================
         # CREDITS branch
-        # ============================================================
         if payment_reference == "credits":
             import uuid
             from django.db import transaction
@@ -285,9 +258,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_200_OK,
             )
 
-        # ============================================================
-        # FimiPay — malipo halisi
-        # ============================================================
         from .services import initiate_banner_payment
         data = initiate_banner_payment(
             banner=banner, user=request.user,
@@ -346,6 +316,9 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
             "source": "api",
         }
 
+        # ---------- Boosted ----------
+        # Admin: onyesha ACTIVE zote (hata paused_by_admin=True) ili
+        # admin aweze ku-resume. Public filter inaangalia paused_by_admin.
         try:
             from apps.boosting.models import ListingBoost
             boosts = (
@@ -367,6 +340,8 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
                     "amount": float(b.amount or 0),
                     "daysRemaining": max(0, (b.expires_at - now).days) if b.expires_at else 0,
                     "date": b.created_at.isoformat() if b.created_at else None,
+                    "paused_by_admin": bool(getattr(b, "paused_by_admin", False)),
+                    "promotionType": "boost",
                 }
                 for b in boosts
             ]
@@ -374,6 +349,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
+        # ---------- Leading ----------
         try:
             from apps.leading_fees.models import ListingLeading
             leadings = (
@@ -395,6 +371,8 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
                     "amount": float(l.price or 0),
                     "daysRemaining": max(0, (l.expires_at - now).days) if l.expires_at else 0,
                     "date": l.created_at.isoformat() if l.created_at else None,
+                    "paused_by_admin": bool(getattr(l, "paused_by_admin", False)),
+                    "promotionType": "leading",
                 }
                 for l in leadings
             ]
@@ -402,6 +380,9 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
+        # ---------- Advertised ----------
+        # Admin: ona active=True zote (hata paused_by_admin=True) ili
+        # admin aweze ku-resume. Cancel (active=False) haionekani.
         try:
             banners = (
                 BannerAd.objects
@@ -419,6 +400,9 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
                     "amount": float(b.amount or 0),
                     "daysRemaining": max(0, (b.expires_at - now).days) if b.expires_at else 0,
                     "date": b.created_at.isoformat() if b.created_at else None,
+                    "expiresAt": b.expires_at.isoformat() if b.expires_at else None,
+                    "paused_by_admin": bool(getattr(b, "paused_by_admin", False)),
+                    "promotionType": "advertise",
                 }
                 for b in banners
             ]
@@ -426,6 +410,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
+        # ---------- Success Fee ----------
         try:
             from apps.finance.models import SuccessFeePayment
             fees = (
@@ -448,6 +433,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
+        # ---------- Listing Fee ----------
         try:
             from apps.listings.models import ListingFee
             listing_fees = (
@@ -470,6 +456,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
+        # ---------- Campaigns ----------
         try:
             results["counts"]["campaigns"] = Campaign.objects.filter(
                 active=True,

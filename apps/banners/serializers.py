@@ -18,7 +18,8 @@ class BannerAdSerializer(serializers.ModelSerializer):
             "category", "location", "price", "sellerName",
             "package", "package_name", "package_hours",
             "amount", "payment_reference",
-            "active", "created_at", "expires_at",
+            "active", "paused_by_admin", "admin_note",
+            "created_at", "expires_at",
         ]
         read_only_fields = fields
 

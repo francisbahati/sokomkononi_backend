@@ -48,9 +48,6 @@ def _get_model(type_key):
 # ============================================================
 # KUTAFUTA PROMOTION
 # ============================================================
-# Web na mobile zinatuma id ya LISTING kwa boost, leading na advertise
-# (kadi za Promotions zinatokana na listings). Kwa aina hizo tatu {id}
-# ni listing id. Kwa reservation na extension {id} ni pk ya promotion.
 LISTING_KEYED_TYPES = {"boost", "leading", "advertise"}
 
 _DEAD_STATUSES = {
@@ -64,13 +61,14 @@ def _find_promotion(Model, type_key, ident):
     Rudisha promotion husika au None.
 
     boost/leading: purchase ya karibuni ya listing hiyo yenye status ACTIVE
-    na ambayo haijaisha muda. Iliyosimamishwa na admin inabaki ACTIVE
-    (paused_by_admin=True), kwa hiyo Resume inaipata. PENDING (haijalipwa),
-    EXPIRED na CANCELLED hazichukuliwi.
+    na ambayo haijaisha muda. Pause inatumia paused_by_admin (status inabaki
+    ACTIVE), kwa hiyo Resume inaipata. PENDING, EXPIRED na CANCELLED
+    hazichukuliwi.
 
-    advertise (BannerAd): haina status. Hai = active=True na haijaisha
-    muda. Pause inatumia paused_by_admin (active inabaki True), kwa hiyo
-    active=False inamaanisha imefutwa au imeisha.
+    advertise (BannerAd): pause inatumia paused_by_admin (active inabaki
+    True). active=False inamaanisha imefutwa (cancel) au imeisha muda —
+    hivyo haiwezi kupatikana tena (resume haifanyi kazi — sawa, kwa sababu
+    delete haiwezi kurudishwa).
     """
     if type_key not in LISTING_KEYED_TYPES:
         return Model.objects.filter(pk=ident).first()
@@ -82,6 +80,7 @@ def _find_promotion(Model, type_key, ident):
             Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
         )
     else:
+        # advertise: active=True TU. Cancel inaweka False (haipatikani tena).
         qs = qs.filter(active=True).filter(
             Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
         )
@@ -100,7 +99,6 @@ def _clear_listing_promotion(obj, type_key):
     Cancel inafuta alama za promotion kwenye listing yenyewe, kwa sababu
     kadi, Homepage na mobile zinasoma is_boosted/boosted_until na
     leading_until kutoka listing, si kutoka ListingBoost/ListingLeading.
-    (Boost na Leading ACTIVE ni moja tu kwa listing.)
     """
     lid = getattr(obj, "listing_id", None)
     if not lid:
@@ -125,7 +123,6 @@ def _log(request, action, target, target_id, details):
             details=details,
         )
     except Exception:
-        import logging
         logging.getLogger(__name__).exception(
             "Failed to write audit log: %s", action,
         )
@@ -136,11 +133,11 @@ class AdminPromotionActionView(APIView):
     POST /api/admin/promotions/{type}/{id}/pause/
     POST /api/admin/promotions/{type}/{id}/resume/
     POST /api/admin/promotions/{type}/{id}/cancel/
-    
+
     type: "boost" | "leading" | "advertise" | "reservation" | "extension"
 
     "extension" (ada ya kuongeza muda): cancel + refund pekee. Pause/resume
-    hazikubaliki kwa sababu status yake ni ya malipo (PENDING_PAYMENT/PAID...).
+    hazikubaliki kwa sababu status yake ni ya malipo.
     """
     permission_classes = [IsAdminUser]
 
@@ -180,20 +177,21 @@ class AdminPromotionActionView(APIView):
             )
 
     def _pause(self, request, obj, type):
-        """Simamisha promotion — inaondolewa kwenye rotation."""
+        """
+        Simamisha promotion — inaondolewa kwenye rotation (public).
+        Haiweki active=False; inatumia paused_by_admin tu ili Resume iweze
+        kuipata.
+        """
         reason = (request.data.get("reason") or "").strip()
 
         if hasattr(obj, "paused_by_admin"):
             obj.paused_by_admin = True
-            obj.admin_note = reason
+            if hasattr(obj, "admin_note"):
+                obj.admin_note = reason
             _save(obj, "paused_by_admin", "admin_note", "updated_at")
-        else:
-            if hasattr(obj, "active"):
-                obj.active = False
-                obj.save(update_fields=["active"])
-            elif hasattr(obj, "status"):
-                obj.status = "PAUSED"
-                obj.save(update_fields=["status"])
+        elif hasattr(obj, "status"):
+            obj.status = "PAUSED"
+            obj.save(update_fields=["status"])
 
         _log(
             request,
@@ -211,6 +209,7 @@ class AdminPromotionActionView(APIView):
             "type": type,
             "id": obj.pk,
             "listing_id": getattr(obj, "listing_id", None),
+            "paused_by_admin": True,
         })
 
     def _resume(self, request, obj, type):
@@ -219,15 +218,12 @@ class AdminPromotionActionView(APIView):
 
         if hasattr(obj, "paused_by_admin"):
             obj.paused_by_admin = False
-            obj.admin_note = note
+            if hasattr(obj, "admin_note"):
+                obj.admin_note = note
             _save(obj, "paused_by_admin", "admin_note", "updated_at")
-        else:
-            if hasattr(obj, "active"):
-                obj.active = True
-                obj.save(update_fields=["active"])
-            elif hasattr(obj, "status"):
-                obj.status = "ACTIVE"
-                obj.save(update_fields=["status"])
+        elif hasattr(obj, "status"):
+            obj.status = "ACTIVE"
+            obj.save(update_fields=["status"])
 
         _log(
             request,
@@ -245,16 +241,14 @@ class AdminPromotionActionView(APIView):
             "type": type,
             "id": obj.pk,
             "listing_id": getattr(obj, "listing_id", None),
+            "paused_by_admin": False,
         })
 
     def _cancel(self, request, obj, type):
         """
-        Futa promotion, na refund kama imeombwa.
-
-        Cancel na refund vinafanyika pamoja (atomic): refund ikikataliwa
-        (mfano muuzaji hapatikani), cancel inarudishwa nyuma na admin
-        anapata kosa 400. Kiasi cha 0 (credit au bure) si kosa: promotion
-        inafutwa bila refund, na jibu linasema sababu.
+        Futa promotion, na refund kama imeombwa. Cancel inaweka active=False
+        (advertise) au status=CANCELLED (boost/leading) — haipatikani tena
+        kwa resume.
         """
         reason = (request.data.get("reason") or "").strip()
         want_refund = bool(request.data.get("refund", False))
@@ -263,10 +257,18 @@ class AdminPromotionActionView(APIView):
 
         try:
             with transaction.atomic():
-                if hasattr(obj, "active"):
-                    obj.active = False
-                if hasattr(obj, "status"):
-                    obj.status = "CANCELLED"
+                # BannerAd: active=False (haiwezi kurudishwa)
+                # Boost/Leading: status=CANCELLED
+                if type == "advertise":
+                    if hasattr(obj, "active"):
+                        obj.active = False
+                    if hasattr(obj, "paused_by_admin"):
+                        obj.paused_by_admin = False
+                else:
+                    if hasattr(obj, "status"):
+                        obj.status = "CANCELLED"
+                    if hasattr(obj, "active"):
+                        obj.active = False
                 if hasattr(obj, "cancelled_at"):
                     obj.cancelled_at = timezone.now()
                 if hasattr(obj, "admin_note"):
@@ -314,9 +316,7 @@ class AdminPromotionActionView(APIView):
             "type": type,
             "id": obj.pk,
             "listing_id": getattr(obj, "listing_id", None),
-            # Kweli tu kama Refund record imeundwa kweli.
             "refunded": refund_obj is not None,
             "refund_id": refund_id,
-            # None, au "NO_AMOUNT_PAID" (hakuna kiasi cha kurejesha).
             "refund_note": refund_note,
         })

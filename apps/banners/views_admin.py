@@ -12,13 +12,15 @@ from apps.listings.models import Listing
 
 
 from apps.core.permissions import IsAdminUser  # noqa: E402
+
+
 class AdminPromotionsView(APIView):
     """
     GET /api/admin/promotions/
     Aggregated view of boosted / leading / advertised listings + campaigns.
     """
     permission_classes = [IsAdminUser]
-    serializer_class = None  # suppresses drf-spectacular warning
+    serializer_class = None
 
     def get(self, request):
         now = timezone.now()
@@ -31,9 +33,7 @@ class AdminPromotionsView(APIView):
         )
         boosted = []
         for b in boosts:
-            days_remaining = max(
-                0, (b.expires_at - now).days
-            )
+            days_remaining = max(0, (b.expires_at - now).days)
             boosted.append({
                 "id": b.id,
                 "title": b.listing.title,
@@ -44,9 +44,11 @@ class AdminPromotionsView(APIView):
                 "promotionType": "boost",
                 "daysRemaining": days_remaining,
                 "amount": float(b.amount or 0),
+                "paused_by_admin": bool(getattr(b, "paused_by_admin", False)),
             })
 
         # ---------- Advertised (banner) ----------
+        # Admin: active=True zote (hata paused_by_admin=True).
         banners = BannerAd.objects.filter(
             active=True, expires_at__gt=now,
         )
@@ -63,15 +65,13 @@ class AdminPromotionsView(APIView):
                 "promotionType": "advertise",
                 "daysRemaining": days_remaining,
                 "amount": float(b.amount or 0),
+                "expiresAt": b.expires_at.isoformat() if b.expires_at else None,
+                "paused_by_admin": bool(getattr(b, "paused_by_admin", False)),
             })
 
-        # ---------- Leading (currently no model — placeholder) ----------
         leading = []
-
-        # ---------- Campaigns (no model — placeholder) ----------
         campaigns = []
 
-        # ---------- Revenue by type ----------
         boost_revenue = sum(b["amount"] for b in boosted)
         ads_revenue = sum(a["amount"] for a in advertised)
         leading_revenue = sum(l.get("amount", 0) for l in leading)

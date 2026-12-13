@@ -233,36 +233,47 @@ class MyTransactionsView(APIView):
             })
 
         # ADVERTISEMENTS
-        # FIX: advertisement free haionekani. Model ya advertisement
-        # haipo kwenye faili zilizotumwa — tumia jina la model
-        # linalotarajiwa. Kama ni `ListingAdvertisement`, badilisha.
-        try:
-            from apps.advertisement_fees.models import ListingAdvertisement
-            for item in ListingAdvertisement.objects.filter(
-                seller=user,
-                amount__gt=0,
-                payment_status="PAID",
-            ).select_related("listing", "package").order_by("-created_at"):
-                package_name = item.package.name if item.package else "Ad"
-                records.append({
-                    "id": f"ad_{item.pk}",
-                    "raw_id": item.pk,
-                    "source": "advertisement",
-                    "ref": item.payment_reference or f"AD-{item.pk}",
-                    "type": "advertisement",
-                    "title": f"Advertisement — {item.listing.title} ({package_name})",
-                    "listing_id": item.listing_id,
-                    "listing_title": item.listing.title,
-                    "amount": item.amount,
-                    "status": self._map_status(item.payment_status),
-                    "payment_status": item.payment_status,
-                    "payment_reference": item.payment_reference,
-                    "method": None,
-                    "paid_at": item.paid_at,
-                    "created_at": item.created_at,
-                })
-        except ImportError:
-            pass
+        # BannerAd ndiyo rekodi ya tangazo lililolipiwa (ina package, amount,
+        # payment_status, payment_reference, paid_at). Awali kulikuwa na
+        # `ListingAdvertisement` ndani ya try/except ImportError: kama model hiyo
+        # haipo, matangazo hayakuonekana bila kosa lolote. Risiti
+        # (views_receipt) na ripoti (views_success_fee) zinatumia BannerAd pia.
+        from apps.banners.models import BannerAd
+
+        def _pkg_label(pkg):
+            name = getattr(pkg, "name", None)
+            if isinstance(name, dict):
+                return name.get("sw") or name.get("en") or "Ad"
+            return str(name) if name else "Ad"
+
+        for item in BannerAd.objects.filter(
+            seller=user,
+            amount__gt=0,
+            payment_status="PAID",
+        ).select_related("listing", "package").order_by("-created_at"):
+            listing_title = (
+                item.listing_title
+                or (item.listing.title if item.listing else "")
+                or "—"
+            )
+            package_name = _pkg_label(item.package) if item.package else "Ad"
+            records.append({
+                "id": f"ad_{item.pk}",
+                "raw_id": item.pk,
+                "source": "advertisement",
+                "ref": item.payment_reference or f"AD-{item.pk}",
+                "type": "advertisement",
+                "title": f"Advertisement — {listing_title} ({package_name})",
+                "listing_id": item.listing_id,
+                "listing_title": listing_title,
+                "amount": item.amount,
+                "status": self._map_status(item.payment_status),
+                "payment_status": item.payment_status,
+                "payment_reference": item.payment_reference,
+                "method": None,
+                "paid_at": item.paid_at,
+                "created_at": item.created_at,
+            })
 
         # RESERVATIONS
         # FIX (B4): free reservation (deposit_amount=0,

@@ -18,7 +18,6 @@ from apps.listings.models import ListingFee
 from apps.boosting.models import ListingBoost
 from apps.transactions.models import Reservation, Transaction
 from apps.bundles.models import BundlePurchase
-from apps.banners.models import BannerAd
 from apps.payments.services.status_sync import sync_user_pending
 
 from .models import SuccessFeePayment
@@ -63,6 +62,22 @@ VALID_TYPES = {
     "bundle_purchase",
     "bundle",
 }
+
+
+def _advertisement_model():
+    # BannerAd = rekodi ya tangazo lililolipiwa; ndiyo inayotumiwa na
+    # MyTransactionsView (raw_id) na ripoti. ListingAdvertisement ni mbadala
+    # tu kama BannerAd haipo.
+    try:
+        from apps.banners.models import BannerAd
+        return BannerAd
+    except ImportError:
+        pass
+    try:
+        from apps.advertisement_fees.models import ListingAdvertisement
+        return ListingAdvertisement
+    except ImportError:
+        return None
 
 
 # ============================================================
@@ -237,34 +252,71 @@ def _find_transaction(pk, user, type_filter=None):
         except BundlePurchase.DoesNotExist:
             pass
 
-    # ── 7. BannerAd (Matangazo) ──
+    # ── 7. Advertisement (Matangazo) ──
+    # Lazima iwe model ile ile inayotumiwa na MyTransactionsView, kwa sababu
+    # `raw_id` inayotumwa kwa risiti ni pk ya model hiyo.
     if not tf or tf in ("advertisement",):
+        AdModel = _advertisement_model()
+        if AdModel is not None:
+            try:
+                obj = (
+                    AdModel.objects
+                    .select_related("listing")
+                    .get(pk=pk, seller=user, payment_status="PAID", amount__gt=0)
+                )
+                title = (
+                    getattr(obj, "listing_title", "")
+                    or (obj.listing.title if getattr(obj, "listing", None) else "")
+                    or "—"
+                )
+                return {
+                    "kind": "advertisement",
+                    "ref": obj.payment_reference or f"AD-{obj.pk}",
+                    "type_sw": "Matangazo",
+                    "type_en": "Advertisement",
+                    "title": title,
+                    "amount": obj.amount,
+                    "status": obj.payment_status,
+                    "date": obj.created_at,
+                    "paid_at": obj.paid_at,
+                    "method": getattr(obj, "payment_method", None),
+                    "phone": getattr(obj, "phone", None),
+                }
+            except AdModel.DoesNotExist:
+                pass
+
+    # ── 8. Leading ──
+    if not tf or tf in ("leading",):
         try:
-            obj = (
-                BannerAd.objects
-                .select_related("listing")
-                .get(pk=pk, seller=user, payment_status="PAID", amount__gt=0)
-            )
-            title = (
-                getattr(obj, "listing_title", "")
-                or (obj.listing.title if obj.listing else "")
-                or "—"
-            )
-            return {
-                "kind": "advertisement",
-                "ref": obj.payment_reference or f"AD-{obj.pk}",
-                "type_sw": "Matangazo",
-                "type_en": "Advertisement",
-                "title": title,
-                "amount": obj.amount,
-                "status": obj.payment_status,
-                "date": obj.created_at,
-                "paid_at": obj.paid_at,
-                "method": getattr(obj, "payment_method", None),
-                "phone": getattr(obj, "phone", None),
-            }
-        except BannerAd.DoesNotExist:
-            pass
+            from apps.leading_fees.models import ListingLeading
+        except ImportError:
+            ListingLeading = None
+        if ListingLeading is not None:
+            try:
+                obj = (
+                    ListingLeading.objects
+                    .select_related("listing", "package")
+                    .get(
+                        pk=pk, seller=user,
+                        payment_status=ListingLeading.PaymentStatus.PAID,
+                        price__gt=0,
+                    )
+                )
+                return {
+                    "kind": "leading",
+                    "ref": obj.payment_reference or f"L-{obj.pk}",
+                    "type_sw": "Ada ya Kuongoza",
+                    "type_en": "Leading Fee",
+                    "title": obj.listing.title if obj.listing else "—",
+                    "amount": obj.price,
+                    "status": obj.payment_status,
+                    "date": obj.created_at,
+                    "paid_at": obj.paid_at,
+                    "method": getattr(obj, "payment_method", None),
+                    "phone": getattr(obj, "phone", None),
+                }
+            except ListingLeading.DoesNotExist:
+                pass
 
     return None
 

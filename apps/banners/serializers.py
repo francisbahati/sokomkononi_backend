@@ -60,9 +60,6 @@ class BannerAdCreateSerializer(serializers.Serializer):
         return attrs
 
 
-# ============================================================
-# CAMPAIGN SERIALIZER
-# ============================================================
 class CampaignSerializer(serializers.ModelSerializer):
     class Meta:
         model = Campaign
@@ -87,9 +84,7 @@ class CampaignSerializer(serializers.ModelSerializer):
                 "name lazima iwe object {sw, en}."
             )
         if not (value.get("sw") or value.get("en")):
-            raise serializers.ValidationError(
-                "name haiwezi kuwa tupu."
-            )
+            raise serializers.ValidationError("name haiwezi kuwa tupu.")
         return value
 
     def validate_description(self, value):

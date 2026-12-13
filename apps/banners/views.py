@@ -3,8 +3,7 @@ from apps.core.permissions import IsAdminOrReadOnly as IsAdminOrReadOnly2FA
 from apps.core.admin_2fa import IsAdminWith2FA
 from datetime import timedelta
 
-from django.db.models import Count, Q
-from django.shortcuts import get_object_or_404
+from django.db.models import Q
 from django.utils import timezone
 
 from rest_framework import permissions, status, viewsets
@@ -36,7 +35,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         user = self.request.user
         qs = BannerAd.objects.select_related("listing", "seller", "package")
 
-        # Public: hai TU (active=True, haijapausiwa, haijaisha)
+        # Public filter: active, haijapausiwa, haijaisha.
         public_filter = Q(
             active=True,
             paused_by_admin=False,
@@ -46,7 +45,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         if not user or not user.is_authenticated:
             return qs.filter(public_filter)
 
-        # Admin: ona ZOTE (paused, cancelled, expired) — admin panel
+        # Admin anaona ZOTE (paused, cancelled, expired) — admin panel
         # inahitaji kuona paused ili ku-resume.
         if user.is_staff:
             return qs
@@ -54,7 +53,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         if self.action in ("destroy", "partial_update", "update"):
             return qs.filter(seller=user)
 
-        # Muuzaji: zake + public hai
         return qs.filter(Q(seller=user) | public_filter).distinct()
 
     def create(self, request, *args, **kwargs):
@@ -177,7 +175,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
 
         payment_reference = (request.data.get("payment_reference") or "").strip()
 
-        # FREE branch
+        # FREE
         if payment_reference == "free":
             try:
                 from apps.advertisement_fees.models import AdvertisementFeeConfig
@@ -224,7 +222,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_200_OK,
             )
 
-        # CREDITS branch
+        # CREDITS
         if payment_reference == "credits":
             import uuid
             from django.db import transaction
@@ -258,6 +256,7 @@ class BannerAdViewSet(viewsets.ModelViewSet):
                 status=status.HTTP_200_OK,
             )
 
+        # FimiPay
         from .services import initiate_banner_payment
         data = initiate_banner_payment(
             banner=banner, user=request.user,
@@ -271,9 +270,6 @@ class BannerAdViewSet(viewsets.ModelViewSet):
         }, status=status.HTTP_201_CREATED)
 
 
-# ============================================================
-# CAMPAIGN VIEWSET
-# ============================================================
 class CampaignViewSet(viewsets.ModelViewSet):
     serializer_class = CampaignSerializer
     permission_classes = [IsAdminOrReadOnly]
@@ -287,9 +283,6 @@ class CampaignViewSet(viewsets.ModelViewSet):
         return Response({"active": campaign.active})
 
 
-# ============================================================
-# PROMOTIONS ANALYTICS
-# ============================================================
 class PromotionsAnalyticsView(viewsets.ViewSet):
     permission_classes = [IsAdminWith2FA]
 
@@ -316,9 +309,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
             "source": "api",
         }
 
-        # ---------- Boosted ----------
-        # Admin: onyesha ACTIVE zote (hata paused_by_admin=True) ili
-        # admin aweze ku-resume. Public filter inaangalia paused_by_admin.
+        # Boosted
         try:
             from apps.boosting.models import ListingBoost
             boosts = (
@@ -332,7 +323,8 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
             )
             results["boostedListings"] = [
                 {
-                    "id": b.id,
+                    "id": b.listing_id,
+                    "promotionId": b.id,
                     "listingId": b.listing_id,
                     "title": b.listing.title if b.listing else "",
                     "category": getattr(b.listing.category, "slug", "") if b.listing else "",
@@ -349,7 +341,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
-        # ---------- Leading ----------
+        # Leading
         try:
             from apps.leading_fees.models import ListingLeading
             leadings = (
@@ -363,7 +355,8 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
             )
             results["leadingListings"] = [
                 {
-                    "id": l.id,
+                    "id": l.listing_id,
+                    "promotionId": l.id,
                     "listingId": l.listing_id,
                     "title": l.listing.title if l.listing else "",
                     "category": getattr(l.listing.category, "slug", "") if l.listing else "",
@@ -380,9 +373,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
-        # ---------- Advertised ----------
-        # Admin: ona active=True zote (hata paused_by_admin=True) ili
-        # admin aweze ku-resume. Cancel (active=False) haionekani.
+        # Advertised — active=True zote (paused pia) ili admin aweze ku-resume
         try:
             banners = (
                 BannerAd.objects
@@ -392,7 +383,8 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
             )
             results["advertisedListings"] = [
                 {
-                    "id": b.id,
+                    "id": b.listing_id,
+                    "promotionId": b.id,
                     "listingId": b.listing_id,
                     "title": b.listing_title or "",
                     "category": b.category or "",
@@ -410,7 +402,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
-        # ---------- Success Fee ----------
+        # Success Fee
         try:
             from apps.finance.models import SuccessFeePayment
             fees = (
@@ -433,7 +425,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
-        # ---------- Listing Fee ----------
+        # Listing Fee
         try:
             from apps.listings.models import ListingFee
             listing_fees = (
@@ -456,7 +448,7 @@ class PromotionsAnalyticsView(viewsets.ViewSet):
         except Exception:
             pass
 
-        # ---------- Campaigns ----------
+        # Campaigns
         try:
             results["counts"]["campaigns"] = Campaign.objects.filter(
                 active=True,

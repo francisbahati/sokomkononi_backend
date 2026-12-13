@@ -1,14 +1,17 @@
 # apps/core/admin_promotions/views.py
 """
 Admin actions kwa promotions: pause, resume, cancel.
-Inatumika kwa boost, leading, advertise, reservation.
+Inatumika kwa boost, leading, advertise, reservation, extension.
+
+KANUNI: kwa boost/leading/advertise, {id} ni LISTING ID (sio promotion pk).
+Backend inatafuta promotion hai ya listing hiyo.
 """
 import logging
 
 from django.db import transaction
 from django.db.models import Q
 from django.utils import timezone
-from rest_framework import permissions, status
+from rest_framework import status
 from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 from rest_framework.views import APIView
@@ -17,10 +20,9 @@ from apps.core.permissions import IsAdminUser
 
 
 # ============================================================
-# MODEL MAP — kila promotion type ina model yake
+# MODEL MAP
 # ============================================================
 def _get_model(type_key):
-    """Rudisha model class kwa type."""
     if type_key == "boost":
         from apps.boosting.models import ListingBoost
         return ListingBoost
@@ -45,30 +47,22 @@ def _get_model(type_key):
     return None
 
 
+LISTING_KEYED_TYPES = {"boost", "leading", "advertise"}
+
+
 # ============================================================
 # KUTAFUTA PROMOTION
 # ============================================================
-LISTING_KEYED_TYPES = {"boost", "leading", "advertise"}
-
-_DEAD_STATUSES = {
-    "CANCELLED", "CANCELED", "EXPIRED",
-    "cancelled", "canceled", "expired",
-}
-
-
 def _find_promotion(Model, type_key, ident):
     """
-    Rudisha promotion husika au None.
+    Rudisha promotion hai ya listing `ident` au None.
 
-    boost/leading: purchase ya karibuni ya listing hiyo yenye status ACTIVE
-    na ambayo haijaisha muda. Pause inatumia paused_by_admin (status inabaki
-    ACTIVE), kwa hiyo Resume inaipata. PENDING, EXPIRED na CANCELLED
-    hazichukuliwi.
+    boost/leading: status ACTIVE, haijaisha muda. Pause inatumia
+    paused_by_admin (status inabaki ACTIVE) — resume inaipata.
 
-    advertise (BannerAd): pause inatumia paused_by_admin (active inabaki
-    True). active=False inamaanisha imefutwa (cancel) au imeisha muda —
-    hivyo haiwezi kupatikana tena (resume haifanyi kazi — sawa, kwa sababu
-    delete haiwezi kurudishwa).
+    advertise: active=True, haijaisha muda. Pause inatumia
+    paused_by_admin (active inabaki True) — resume inaipata.
+    Cancel inaweka active=False — haipatikani tena.
     """
     if type_key not in LISTING_KEYED_TYPES:
         return Model.objects.filter(pk=ident).first()
@@ -76,30 +70,22 @@ def _find_promotion(Model, type_key, ident):
     qs = Model.objects.filter(listing_id=ident)
 
     if type_key in ("boost", "leading"):
-        qs = qs.filter(status="ACTIVE").filter(
-            Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
-        )
-    else:
-        # advertise: active=True TU. Cancel inaweka False (haipatikani tena).
-        qs = qs.filter(active=True).filter(
-            Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
-        )
+        qs = qs.filter(status="ACTIVE")
+    else:  # advertise
+        qs = qs.filter(active=True)
 
+    qs = qs.filter(
+        Q(expires_at__isnull=True) | Q(expires_at__gt=timezone.now())
+    )
     return qs.order_by("-pk").first()
 
 
 def _save(obj, *names):
-    """save(update_fields=...) kwa fields zilizopo tu (BannerAd haina updated_at)."""
     existing = {f.name for f in obj._meta.concrete_fields}
     obj.save(update_fields=[n for n in names if n in existing])
 
 
 def _clear_listing_promotion(obj, type_key):
-    """
-    Cancel inafuta alama za promotion kwenye listing yenyewe, kwa sababu
-    kadi, Homepage na mobile zinasoma is_boosted/boosted_until na
-    leading_until kutoka listing, si kutoka ListingBoost/ListingLeading.
-    """
     lid = getattr(obj, "listing_id", None)
     if not lid:
         return
@@ -136,8 +122,8 @@ class AdminPromotionActionView(APIView):
 
     type: "boost" | "leading" | "advertise" | "reservation" | "extension"
 
-    "extension" (ada ya kuongeza muda): cancel + refund pekee. Pause/resume
-    hazikubaliki kwa sababu status yake ni ya malipo.
+    Kwa boost/leading/advertise, {id} ni LISTING ID.
+    Kwa reservation/extension, {id} ni promotion pk.
     """
     permission_classes = [IsAdminUser]
 
@@ -177,11 +163,7 @@ class AdminPromotionActionView(APIView):
             )
 
     def _pause(self, request, obj, type):
-        """
-        Simamisha promotion — inaondolewa kwenye rotation (public).
-        Haiweki active=False; inatumia paused_by_admin tu ili Resume iweze
-        kuipata.
-        """
+        """Simamisha — inaondolewa public. active/status HAZIGUSWI."""
         reason = (request.data.get("reason") or "").strip()
 
         if hasattr(obj, "paused_by_admin"):
@@ -213,7 +195,7 @@ class AdminPromotionActionView(APIView):
         })
 
     def _resume(self, request, obj, type):
-        """Washa promotion tena — inarudi kwenye rotation."""
+        """Washa tena — inarudi public."""
         note = (request.data.get("note") or "").strip()
 
         if hasattr(obj, "paused_by_admin"):
@@ -245,11 +227,7 @@ class AdminPromotionActionView(APIView):
         })
 
     def _cancel(self, request, obj, type):
-        """
-        Futa promotion, na refund kama imeombwa. Cancel inaweka active=False
-        (advertise) au status=CANCELLED (boost/leading) — haipatikani tena
-        kwa resume.
-        """
+        """Futa kabisa — haipatikani tena kwa resume."""
         reason = (request.data.get("reason") or "").strip()
         want_refund = bool(request.data.get("refund", False))
         refund_obj = None
@@ -257,18 +235,12 @@ class AdminPromotionActionView(APIView):
 
         try:
             with transaction.atomic():
-                # BannerAd: active=False (haiwezi kurudishwa)
-                # Boost/Leading: status=CANCELLED
-                if type == "advertise":
-                    if hasattr(obj, "active"):
-                        obj.active = False
-                    if hasattr(obj, "paused_by_admin"):
-                        obj.paused_by_admin = False
-                else:
-                    if hasattr(obj, "status"):
-                        obj.status = "CANCELLED"
-                    if hasattr(obj, "active"):
-                        obj.active = False
+                if hasattr(obj, "active"):
+                    obj.active = False
+                if hasattr(obj, "status"):
+                    obj.status = "CANCELLED"
+                if hasattr(obj, "paused_by_admin"):
+                    obj.paused_by_admin = False
                 if hasattr(obj, "cancelled_at"):
                     obj.cancelled_at = timezone.now()
                 if hasattr(obj, "admin_note"):

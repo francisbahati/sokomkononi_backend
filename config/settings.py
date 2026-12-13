@@ -619,6 +619,10 @@ CELERY_BEAT_SCHEDULE = {
         "task": "accounts.cleanup_old_data_exports",
         "schedule": crontab(hour=3, minute=30),
     },
+    "cleanup-expired-boosts": {
+        "task": "listings.cleanup_expired_boosts",
+        "schedule": crontab(hour=2, minute=5),
+    },
     "sync-pending-fimipay-statuses": {
         "task": "payments.sync_pending_fimipay_statuses",
         "schedule": crontab(minute="*/5"),

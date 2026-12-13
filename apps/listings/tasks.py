@@ -32,3 +32,56 @@ def expire_stale_listings():
     )
     logger.info("expire_stale_listings: expired=%s", count)
     return {"expired": count}
+
+
+@shared_task(name="listings.cleanup_expired_boosts")
+def cleanup_expired_boosts():
+    """
+    Weka `is_boosted=False` kwa listings zenye boost zilizoisha muda
+    (`boosted_until < now`).
+
+    Hii inasaidia:
+      - Admin panel isionyeshe boost za zamani kwenye Promotions tab.
+      - `cancel` isirudishe 404 kwa boost zilizoisha muda (kwa sababu
+        boost haipo tena kwenye `is_boosted=True`).
+
+    Inatumia batch update ili isilete memory pressure kwa listings nyingi.
+    """
+    now = timezone.now()
+    batch_size = 1000
+
+    qs = Listing.objects.filter(
+        is_boosted=True,
+        boosted_until__lt=now,
+    )
+
+    total = qs.count()
+    if total == 0:
+        logger.info("cleanup_expired_boosts: no expired boosts found")
+        return {"updated": 0}
+
+    updated_total = 0
+    while True:
+        batch_ids = list(qs.values_list("id", flat=True)[:batch_size])
+        if not batch_ids:
+            break
+
+        updated = Listing.objects.filter(
+            id__in=batch_ids,
+        ).update(
+            is_boosted=False,
+            updated_at=now,
+        )
+        updated_total += updated
+
+        logger.info(
+            "cleanup_expired_boosts: batch updated=%s", updated,
+        )
+
+        if len(batch_ids) < batch_size:
+            break
+
+    logger.info(
+        "cleanup_expired_boosts: total updated=%s", updated_total,
+    )
+    return {"updated": updated_total}

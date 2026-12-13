@@ -5,6 +5,11 @@ Inatumika kwa boost, leading, advertise, reservation, extension.
 
 KANUNI: kwa boost/leading/advertise, {id} ni LISTING ID (sio promotion pk).
 Backend inatafuta promotion hai ya listing hiyo.
+
+PAUSE: paused_by_admin=True kwenye promotion + listing pause flag=True.
+       Homepage inafilter listing pause flags → inaondoa papo hapo.
+RESUME: paused_by_admin=False + listing pause flag=False.
+CANCEL: active=False / status=CANCELLED + listing fields zinaondolewa.
 """
 import logging
 
@@ -54,16 +59,6 @@ LISTING_KEYED_TYPES = {"boost", "leading", "advertise"}
 # KUTAFUTA PROMOTION
 # ============================================================
 def _find_promotion(Model, type_key, ident):
-    """
-    Rudisha promotion hai ya listing `ident` au None.
-
-    boost/leading: status ACTIVE, haijaisha muda. Pause inatumia
-    paused_by_admin (status inabaki ACTIVE) — resume inaipata.
-
-    advertise: active=True, haijaisha muda. Pause inatumia
-    paused_by_admin (active inabaki True) — resume inaipata.
-    Cancel inaweka active=False — haipatikani tena.
-    """
     if type_key not in LISTING_KEYED_TYPES:
         return Model.objects.filter(pk=ident).first()
 
@@ -85,17 +80,50 @@ def _save(obj, *names):
     obj.save(update_fields=[n for n in names if n in existing])
 
 
+# ============================================================
+# LISTING PAUSE FLAGS — muhimu kwa homepage
+# ============================================================
+def _set_listing_pause_flag(listing_id, type_key, paused):
+    """
+    Weka/ondoa pause flag kwenye Listing ili homepage iondoe/irudishe
+    promotion papo hapo (bila kusubiri cache).
+    """
+    if not listing_id:
+        return
+    from apps.listings.models import Listing
+    field = {
+        "boost": "boost_paused_by_admin",
+        "leading": "leading_paused_by_admin",
+        "advertise": "banner_paused_by_admin",
+    }.get(type_key)
+    if not field:
+        return
+    Listing.objects.filter(pk=listing_id).update(**{field: bool(paused)})
+
+
 def _clear_listing_promotion(obj, type_key):
+    """
+    Cancel inafuta alama za promotion kwenye listing yenyewe.
+    """
     lid = getattr(obj, "listing_id", None)
     if not lid:
         return
     from apps.listings.models import Listing
     if type_key == "boost":
         Listing.objects.filter(pk=lid).update(
-            is_boosted=False, boosted_until=None,
+            is_boosted=False,
+            boosted_until=None,
+            boost_paused_by_admin=False,
         )
     elif type_key == "leading":
-        Listing.objects.filter(pk=lid).update(leading_until=None)
+        Listing.objects.filter(pk=lid).update(
+            leading_until=None,
+            leading_paused_by_admin=False,
+        )
+    elif type_key == "advertise":
+        Listing.objects.filter(pk=lid).update(
+            banner_paused_by_admin=False,
+        )
 
 
 def _log(request, action, target, target_id, details):
@@ -121,9 +149,7 @@ class AdminPromotionActionView(APIView):
     POST /api/admin/promotions/{type}/{id}/cancel/
 
     type: "boost" | "leading" | "advertise" | "reservation" | "extension"
-
     Kwa boost/leading/advertise, {id} ni LISTING ID.
-    Kwa reservation/extension, {id} ni promotion pk.
     """
     permission_classes = [IsAdminUser]
 
@@ -163,7 +189,7 @@ class AdminPromotionActionView(APIView):
             )
 
     def _pause(self, request, obj, type):
-        """Simamisha — inaondolewa public. active/status HAZIGUSWI."""
+        """Simamisha — inaondolewa public PAPO HAPO."""
         reason = (request.data.get("reason") or "").strip()
 
         if hasattr(obj, "paused_by_admin"):
@@ -174,6 +200,11 @@ class AdminPromotionActionView(APIView):
         elif hasattr(obj, "status"):
             obj.status = "PAUSED"
             obj.save(update_fields=["status"])
+
+        # ✅ Sasisha listing flag ili homepage iondoe PAPO HAPO
+        _set_listing_pause_flag(
+            getattr(obj, "listing_id", None), type, True,
+        )
 
         _log(
             request,
@@ -195,7 +226,7 @@ class AdminPromotionActionView(APIView):
         })
 
     def _resume(self, request, obj, type):
-        """Washa tena — inarudi public."""
+        """Washa tena — inarudi public PAPO HAPO."""
         note = (request.data.get("note") or "").strip()
 
         if hasattr(obj, "paused_by_admin"):
@@ -206,6 +237,11 @@ class AdminPromotionActionView(APIView):
         elif hasattr(obj, "status"):
             obj.status = "ACTIVE"
             obj.save(update_fields=["status"])
+
+        # ✅ Sasisha listing flag ili homepage irudishe PAPO HAPO
+        _set_listing_pause_flag(
+            getattr(obj, "listing_id", None), type, False,
+        )
 
         _log(
             request,

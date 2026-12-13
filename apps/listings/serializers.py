@@ -50,18 +50,18 @@ def _get_time_left(obj):
     """Hesabu sekunde zilizobaki kwa reservation active."""
     if obj.status != "RESERVED":
         return None
-    
+
     from apps.transactions.models import Reservation
     from django.utils import timezone
-    
+
     reservation = Reservation.objects.filter(
         transaction__listing_id=obj.pk,
         status=Reservation.Status.ACTIVE,
     ).order_by("-created_at").first()
-    
+
     if not reservation or not reservation.expires_at:
         return None
-    
+
     now = timezone.now()
     if reservation.expires_at > now:
         delta = reservation.expires_at - now
@@ -201,7 +201,7 @@ class ListingListSerializer(serializers.ModelSerializer):
         source="leading_until", read_only=True,
     )
     reservation_count = serializers.SerializerMethodField()
-    
+
     # ✅ MPYA
     time_left_seconds = serializers.SerializerMethodField()
 
@@ -226,9 +226,13 @@ class ListingListSerializer(serializers.ModelSerializer):
             "is_featured",
             "is_boosted",
             "boosted_until",
+            # ✅ MPYA — admin pause flags
+            "boost_paused_by_admin",
+            "leading_paused_by_admin",
+            "banner_paused_by_admin",
             "views_count",
             "reservation_count",
-            "time_left_seconds", # ✅ MPYA
+            "time_left_seconds",  # ✅ MPYA
             "seller_name",
             "seller_phone",
             "seller_email",
@@ -420,7 +424,7 @@ class ListingDetailSerializer(serializers.ModelSerializer):
         source="leading_until", read_only=True,
     )
     reservation_count = serializers.SerializerMethodField()
-    
+
     # ✅ MPYA
     time_left_seconds = serializers.SerializerMethodField()
 
@@ -452,9 +456,13 @@ class ListingDetailSerializer(serializers.ModelSerializer):
             "is_featured",
             "is_boosted",
             "boosted_until",
+            # ✅ MPYA — admin pause flags
+            "boost_paused_by_admin",
+            "leading_paused_by_admin",
+            "banner_paused_by_admin",
             "views_count",
             "reservation_count",
-            "time_left_seconds", # ✅ MPYA
+            "time_left_seconds",  # ✅ MPYA
             "approved_by",
             "approved_at",
             "rejected_by",
@@ -732,7 +740,15 @@ class AdminPendingListingSerializer(serializers.ModelSerializer):
             "category", "category_id", "category_name",
             "primary_image",
             "payment_status", "payment_label", "fee_status",
-            "fee_amount", "is_paid", "created_at", "updated_at",
+            "fee_amount", "is_paid",
+            # ✅ MPYA — admin pause flags (muhimu kwa admin panel)
+            "is_boosted",
+            "boosted_until",
+            "leading_until",
+            "boost_paused_by_admin",
+            "leading_paused_by_admin",
+            "banner_paused_by_admin",
+            "created_at", "updated_at",
         ]
         read_only_fields = fields
 

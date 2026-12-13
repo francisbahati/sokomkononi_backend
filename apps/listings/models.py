@@ -134,6 +134,24 @@ class Listing(SoftDeleteModel):
         verbose_name="Leading inaisha",
     )
 
+    # ── Admin pause flags (promotion) ──
+    # Homepage inafilter hizi ili kuondoa/ kurudisha promotion papo hapo.
+    # Pause inaweka True; resume inaweka False.
+    # Cancel inaweka False pamoja na kuzima is_boosted/boosted_until/
+    # leading_until (tazama _clear_listing_promotion).
+    boost_paused_by_admin = models.BooleanField(
+        default=False,
+        verbose_name="Boost imesimamishwa na admin",
+    )
+    leading_paused_by_admin = models.BooleanField(
+        default=False,
+        verbose_name="Leading imesimamishwa na admin",
+    )
+    banner_paused_by_admin = models.BooleanField(
+        default=False,
+        verbose_name="Tangazo limesimamishwa na admin",
+    )
+
     views_count = models.PositiveIntegerField(
         default=0,
         verbose_name="Idadi ya kutazamwa",

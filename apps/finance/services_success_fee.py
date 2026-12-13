@@ -40,6 +40,11 @@ DEFAULT_PURPOSE = "download"
 # A paid fee unlocks downloads (any format) for this long.
 DOWNLOAD_VALID_HOURS = 24
 
+# Credit ya "success" inaweza kutumika badala ya kulipa ada. Inakatwa na
+# SEVA baada ya faili kutengenezwa (angalia SuccessFeeDownloadView).
+CREDIT_SERVICE_KEY = "success"
+CREDIT_REFERENCE = "transactions_report"
+
 
 def compute_download_fee(config):
     """
@@ -160,6 +165,23 @@ def has_valid_success_fee_payment(user):
             return True
 
     return False
+
+def has_recent_credit_unlock(user):
+    """
+    True kama mtumiaji alitumia credit ya "success" kupakua ripoti ndani ya
+    saa DOWNLOAD_VALID_HOURS. Credit moja inafungua downloads (format yoyote,
+    na Re-download) kwa muda huo huo kama ada iliyolipwa, bila kukata mara ya pili.
+    """
+    from apps.credits.models import CreditUsage
+
+    since = timezone.now() - timedelta(hours=DOWNLOAD_VALID_HOURS)
+    return CreditUsage.objects.filter(
+        user=user,
+        service_key=CREDIT_SERVICE_KEY,
+        reference=CREDIT_REFERENCE,
+        created_at__gte=since,
+    ).exists()
+
 
 @transaction.atomic
 def mark_success_fee_as_refunded(*, ref_id, reason=""):

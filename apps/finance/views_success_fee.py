@@ -25,9 +25,12 @@ from apps.payments.services.status_sync import sync_user_pending
 
 from .models import SuccessFeeConfig, SuccessFeePayment
 from .services_success_fee import (
+    CREDIT_REFERENCE,
+    CREDIT_SERVICE_KEY,
     DEFAULT_PURPOSE,
     compute_download_fee,
     create_success_fee_payment,
+    has_recent_credit_unlock,
     has_valid_success_fee_payment,
     initiate_success_fee_payment,
 )
@@ -352,28 +355,79 @@ class SuccessFeeDownloadView(APIView):
 
         config = _get_success_fee_config()
 
-        if config.is_enabled and not has_valid_success_fee_payment(request.user):
-            return Response(
-                {
-                    "requires_payment": True,
-                    "fee": str(config.min_fee),
-                    "message": "Lipa ada ya mafanikio kwanza ili kupakua.",
-                },
-                status=status.HTTP_402_PAYMENT_REQUIRED,
-            )
+        # ?use_credit=1 -> tumia credit ya "success" badala ya kulipa ada.
+        # Credit inakatwa BAADA ya faili kutengenezwa kwa mafanikio (si kabla),
+        # ili download ikishindwa mtumiaji asipoteze credit.
+        use_credit = (
+            (request.query_params.get("use_credit") or "").lower()
+            in ("1", "true", "yes")
+        )
+        charge_credit = False
+
+        if config.is_enabled and not (
+            has_valid_success_fee_payment(request.user)
+            or has_recent_credit_unlock(request.user)
+        ):
+            from apps.credits.services import has_credit
+
+            if use_credit and has_credit(request.user, CREDIT_SERVICE_KEY):
+                charge_credit = True
+            else:
+                return Response(
+                    {
+                        "requires_payment": True,
+                        "fee": str(config.min_fee),
+                        "code": (
+                            "insufficient_credits" if use_credit
+                            else "payment_required"
+                        ),
+                        "message": (
+                            "Hakuna success credit ya kutosha."
+                            if use_credit
+                            else "Lipa ada ya mafanikio kwanza ili kupakua."
+                        ),
+                    },
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
 
         records = _get_user_transactions(request.user, period=period)
         if not records:
+            # Hakuna cha kupakua: credit haikatwi.
             return Response(status=status.HTTP_204_NO_CONTENT)
 
         # ✅ Tumia localtime
         timestamp = timezone.localtime().strftime("%Y%m%d")
 
         if fmt == "csv":
-            return self._generate_csv(records, timestamp, period)
-        if fmt == "pdf":
-            return self._generate_pdf(records, timestamp, period)
-        return self._generate_doc(records, timestamp, period)
+            response = self._generate_csv(records, timestamp, period)
+        elif fmt == "pdf":
+            response = self._generate_pdf(records, timestamp, period)
+        else:
+            response = self._generate_doc(records, timestamp, period)
+
+        # Kata credit TU faili ikiwa tayari (status 200). consume_credit ni
+        # atomic (select_for_update); ikishindwa (mf. race ya maombi mawili),
+        # usitoe faili.
+        if charge_credit and getattr(response, "status_code", 200) == 200:
+            from apps.credits.services import consume_credit
+
+            if not consume_credit(
+                user=request.user,
+                service_key=CREDIT_SERVICE_KEY,
+                required=1,
+                reference=CREDIT_REFERENCE,
+            ):
+                return Response(
+                    {
+                        "requires_payment": True,
+                        "fee": str(config.min_fee),
+                        "code": "insufficient_credits",
+                        "message": "Hakuna success credit ya kutosha.",
+                    },
+                    status=status.HTTP_402_PAYMENT_REQUIRED,
+                )
+
+        return response
 
     # ── CSV ──
     def _generate_csv(self, records, timestamp, period):

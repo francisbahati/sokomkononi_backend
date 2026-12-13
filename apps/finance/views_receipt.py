@@ -18,6 +18,7 @@ from apps.listings.models import ListingFee
 from apps.boosting.models import ListingBoost
 from apps.transactions.models import Reservation, Transaction
 from apps.bundles.models import BundlePurchase
+from apps.banners.models import BannerAd
 from apps.payments.services.status_sync import sync_user_pending
 
 from .models import SuccessFeePayment
@@ -236,6 +237,35 @@ def _find_transaction(pk, user, type_filter=None):
         except BundlePurchase.DoesNotExist:
             pass
 
+    # ── 7. BannerAd (Matangazo) ──
+    if not tf or tf in ("advertisement",):
+        try:
+            obj = (
+                BannerAd.objects
+                .select_related("listing")
+                .get(pk=pk, seller=user, payment_status="PAID", amount__gt=0)
+            )
+            title = (
+                getattr(obj, "listing_title", "")
+                or (obj.listing.title if obj.listing else "")
+                or "—"
+            )
+            return {
+                "kind": "advertisement",
+                "ref": obj.payment_reference or f"AD-{obj.pk}",
+                "type_sw": "Matangazo",
+                "type_en": "Advertisement",
+                "title": title,
+                "amount": obj.amount,
+                "status": obj.payment_status,
+                "date": obj.created_at,
+                "paid_at": obj.paid_at,
+                "method": getattr(obj, "payment_method", None),
+                "phone": getattr(obj, "phone", None),
+            }
+        except BannerAd.DoesNotExist:
+            pass
+
     return None
 
 
@@ -249,8 +279,13 @@ class TransactionReceiptView(APIView):
         # ✅ MPYA: chukua `?type=` kutoka query string
         type_filter = (request.query_params.get("type") or "").strip().lower()
         if type_filter and type_filter not in VALID_TYPES:
-            # Type batili — puuza na tumia mfuatano wa zamani
-            type_filter = ""
+            # FIX: awali type batili ilipuuzwa na kutafuta kwenye vyanzo vyote
+            # kwa pk ile ile, hivyo risiti ya muamala MWINGINE (id inayofanana)
+            # ingeweza kutolewa. Sasa tunakataa.
+            return Response(
+                {"detail": "Aina ya muamala si sahihi."},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         # Sync kabla ya receipt (manual: sync zote PENDING)
         try:

@@ -167,6 +167,7 @@ class Refund(models.Model):
         ADVERTISE = "ADVERTISE", "Advertisement"
         RESERVATION = "RESERVATION", "Reservation"
         EXTENSION = "EXTENSION", "Reservation Extension"
+        LISTING_FEE = "LISTING_FEE", "Listing Fee"
 
     # ── Promotion inayohusika ──────────────────────────────
     promotion_type = models.CharField(

@@ -153,6 +153,25 @@ def _seller_contact_visible(request, seller, field_name):
     return True
 
 
+PRIVATE_LISTING_FIELDS = (
+    "approved_by", "rejected_by", "rejected_at", "rejection_reason",
+    "payment_status", "payment_label", "fee_status", "fee_amount", "is_paid",
+)
+
+
+def _hide_private_fields(data, request, obj):
+    """Taarifa za malipo na moderation ni za mmiliki na admin tu."""
+    user = getattr(request, "user", None)
+    if user and user.is_authenticated and (
+        user.id == obj.seller_id or user.is_staff
+    ):
+        return data
+    for field in PRIVATE_LISTING_FIELDS:
+        if field in data:
+            data[field] = None
+    return data
+
+
 # ============================================================================
 # LISTING LIST
 # ============================================================================
@@ -220,6 +239,10 @@ class ListingListSerializer(serializers.ModelSerializer):
             "created_at",
         ]
 
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        return _hide_private_fields(data, self.context.get("request"), instance)
+
     def get_time_left_seconds(self, obj):
         return _get_time_left(obj)
 
@@ -243,6 +266,9 @@ class ListingListSerializer(serializers.ModelSerializer):
             "DRAFT": "Rasimu",
             "PENDING_PAYMENT": "Haijalipwa",
             "PENDING_APPROVAL": "Inasubiri idhini",
+            "NEEDS_EDIT": "Inahitaji marekebisho",
+            "APPROVED_PENDING_PAYMENT": "Imekubaliwa, inasubiri malipo",
+            "PAID_PENDING_APPROVAL": "Imelipwa, inasubiri idhini ya mwisho",
             "LIVE": "Hai",
             "RESERVED": "Imehifadhiwa",
             "SOLD": "Imeuzwa",
@@ -444,6 +470,10 @@ class ListingDetailSerializer(serializers.ModelSerializer):
             "updated_at",
         ]
         read_only_fields = fields
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        return _hide_private_fields(data, self.context.get("request"), instance)
 
     def get_time_left_seconds(self, obj):
         return _get_time_left(obj)
@@ -711,6 +741,9 @@ class AdminPendingListingSerializer(serializers.ModelSerializer):
             "DRAFT": "Rasimu",
             "PENDING_PAYMENT": "Haijalipwa",
             "PENDING_APPROVAL": "Inasubiri idhini",
+            "NEEDS_EDIT": "Inahitaji marekebisho",
+            "APPROVED_PENDING_PAYMENT": "Imekubaliwa, inasubiri malipo",
+            "PAID_PENDING_APPROVAL": "Imelipwa, inasubiri idhini ya mwisho",
             "LIVE": "Hai",
             "RESERVED": "Imehifadhiwa",
             "SOLD": "Imeuzwa",

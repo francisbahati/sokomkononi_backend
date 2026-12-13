@@ -205,6 +205,15 @@ def request_payment_listing(listing_id, admin_user, reason=""):
             "Tangazo hili halipo kwenye hali ya kusubiri idhini."
         )
 
+    # Ada tayari imelipwa: usimwombe seller alipe tena.
+    if ListingFee.objects.filter(
+        listing=listing,
+        payment_status=ListingFee.PaymentStatus.PAID,
+    ).exists():
+        listing.status = Listing.Status.PAID_PENDING_APPROVAL
+        listing.save(update_fields=["status", "updated_at"])
+        return listing
+
     # Ada imezimwa / amount 0 → bure. Hakuna rule (ada imewashwa) → error.
     is_free = _resolve_fee_is_free(listing)
 

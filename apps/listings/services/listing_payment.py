@@ -21,6 +21,7 @@ from rest_framework.exceptions import ValidationError
 from apps.payments.order_ids import make_order_id
 from apps.payments.fimipay import (
     create_order,
+    get_order_status,
     is_paid,
     normalize_payment_method as _fp_normalize_method,
 )
@@ -108,9 +109,17 @@ def initiate_listing_fee_payment(*, listing, user, payment_method='mobile', phon
     # Re-price if stale (abandoned draft)
     listing_fee = maybe_reprice_stale_fee(listing_fee, listing=listing)
 
-    # ---- Reuse an existing FimiPay order if we already created one ----
-    from apps.payments.fimipay import get_order_status
+    # Baada ya refund: fungua rekodi upya na uachane na order ya zamani.
+    # `paid_at` inabaki makusudi: PENDING yenye `paid_at` = imefunguliwa upya,
+    # na webhook inalazimika kuihakiki FimiPay.
+    if listing_fee.payment_status == ListingFee.PaymentStatus.REFUNDED:
+        listing_fee.payment_status = ListingFee.PaymentStatus.PENDING
+        listing_fee.payment_reference = None
+        listing_fee.save(update_fields=[
+            "payment_status", "payment_reference", "updated_at",
+        ])
 
+    # ---- Reuse an existing FimiPay order if we already created one ----
     existing_ref = (listing_fee.payment_reference or "").strip()
     if existing_ref:
         try:
@@ -170,6 +179,17 @@ def mark_listing_fee_as_paid_from_webhook(*, ref_id, payment_reference):
     # Replay ya webhook ya zamani ISIFUFUE malipo yaliyorudishwa.
     if listing_fee.payment_status == ListingFee.PaymentStatus.REFUNDED:
         return listing_fee
+
+    # Rekodi iliyofunguliwa baada ya refund: webhook ya zamani inaweza
+    # kurudiwa, kwa hiyo thibitisha kwamba order MPYA imelipwa. FimiPay
+    # isipopatikana, kosa linapanda juu ili webhook ijaribiwe tena.
+    if listing_fee.paid_at is not None:
+        current_order = (listing_fee.payment_reference or "").strip()
+        if not current_order:
+            return None
+        data = get_order_status(current_order)
+        if not is_paid(data.get("payment_status")):
+            return None
 
     ref = (payment_reference or listing_fee.payment_reference or "").strip()
     if ref and ListingFee.objects.filter(
@@ -251,7 +271,7 @@ def mark_listing_fee_as_paid_from_webhook(*, ref_id, payment_reference):
 
 
 @transaction.atomic
-def mark_listing_fee_as_refunded(*, ref_id, reason=""):
+def mark_listing_fee_as_refunded(*, ref_id, reason="", order_id=""):
     try:
         fee = (
             ListingFee.objects
@@ -263,6 +283,26 @@ def mark_listing_fee_as_refunded(*, ref_id, reason=""):
         return None
     if fee.payment_status == ListingFee.PaymentStatus.REFUNDED:
         return fee
+    # Imefunguliwa upya baada ya refund na bado haijalipwa: hii ni marudio.
+    if (
+        fee.payment_status == ListingFee.PaymentStatus.PENDING
+        and fee.paid_at is not None
+    ):
+        return fee
+    # Refund ya order nyingine isiguse malipo ya sasa. Tunapuuza tu pale
+    # FimiPay inapothibitisha kwamba transid ni tofauti.
+    if order_id and fee.payment_status == ListingFee.PaymentStatus.PAID:
+        ref = (fee.payment_reference or "").strip()
+        transid = str(get_order_status(order_id).get("transid") or "")
+        if transid and not (
+            ref in (order_id, transid) or ref.startswith(f"{transid}-")
+        ):
+            import logging
+            logging.getLogger(__name__).warning(
+                "Refund ignored: order %s does not match the current payment "
+                "of listing %s", order_id, ref_id,
+            )
+            return fee
     fee.payment_status = ListingFee.PaymentStatus.REFUNDED
     fee.save(update_fields=["payment_status", "updated_at"])
 
@@ -271,6 +311,7 @@ def mark_listing_fee_as_refunded(*, ref_id, reason=""):
     if listing.status in (
         Listing.Status.PAID_PENDING_APPROVAL,
         Listing.Status.LIVE,
+        Listing.Status.PAUSED,
     ):
         listing.status = Listing.Status.DRAFT
         listing.rejection_reason = reason or ""

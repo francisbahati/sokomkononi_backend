@@ -108,6 +108,35 @@ FEE_PAYABLE_STATUSES = (
     Listing.Status.PENDING_PAYMENT,
 )
 
+def review_status(listing):
+    """Hali ya foleni ya admin: ada iliyolipwa haiombwi tena."""
+    paid = ListingFee.objects.filter(
+        listing=listing,
+        payment_status=ListingFee.PaymentStatus.PAID,
+    ).exists()
+    return (
+        Listing.Status.PAID_PENDING_APPROVAL
+        if paid else Listing.Status.PENDING_APPROVAL
+    )
+
+
+def requeue_for_review(listing, user):
+    """Mmiliki akibadilisha maudhui ya tangazo LIVE/PAUSED, lirudi kwa admin."""
+    if user.is_staff:
+        return
+    new_status = review_status(listing)
+    updated = Listing.objects.filter(
+        pk=listing.pk,
+        status__in=(Listing.Status.LIVE, Listing.Status.PAUSED),
+    ).update(
+        status=new_status,
+        updated_at=timezone.now(),
+    )
+    if updated:
+        listing.status = new_status
+        notify_admins_listing_submitted(listing)
+
+
 # ============================================================================
 # LISTING VIEWSET
 # ============================================================================
@@ -317,7 +346,9 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     # Mabadiliko ya maudhui haya kwenye tangazo LIVE/PAUSED yanarudisha tangazo
     # kwa admin kukaguliwa tena.
-    REVIEW_FIELDS = ("title", "description", "price", "category", "attributes")
+    REVIEW_FIELDS = (
+        "title", "description", "price", "category", "attributes", "location",
+    )
 
     def perform_update(self, serializer):
         instance = serializer.instance
@@ -326,20 +357,29 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             serializer.save()
             return
 
-        old_status = instance.status
+        if instance.status in (
+            Listing.Status.RESERVED,
+            Listing.Status.SOLD,
+        ) and any(
+            k in ("title", "price") and getattr(instance, k) != v
+            for k, v in serializer.validated_data.items()
+        ):
+            raise ValidationError({
+                "detail": (
+                    "Huwezi kubadilisha bei au jina la tangazo lenye "
+                    "reservation au lililouzwa."
+                ),
+                "code": "LISTING_LOCKED",
+            })
+
         changed = any(
             k in self.REVIEW_FIELDS and getattr(instance, k, None) != v
             for k, v in serializer.validated_data.items()
         )
         obj = serializer.save(seller=instance.seller)
 
-        if changed and old_status in (
-            Listing.Status.LIVE,
-            Listing.Status.PAUSED,
-        ):
-            obj.status = Listing.Status.PENDING_APPROVAL
-            obj.save(update_fields=["status", "updated_at"])
-            notify_admins_listing_submitted(obj)
+        if changed:
+            requeue_for_review(obj, self.request.user)
 
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
@@ -360,7 +400,12 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         data = self.get_serializer(instance).data
 
         fee = getattr(instance, "listing_fee", None)
-        if fee is not None:
+        if not (
+            user.is_authenticated
+            and (user.id == instance.seller_id or user.is_staff)
+        ):
+            data["payment"] = None
+        elif fee is not None:
             data["payment"] = {
                 "required": True,
                 "amount": str(fee.amount),
@@ -502,7 +547,7 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
             locked = Listing.objects.select_for_update().get(pk=listing.pk)
             if locked.status in already_submitted:  # double-click / mbio
                 return _already(locked)
-            locked.status = Listing.Status.PENDING_APPROVAL
+            locked.status = review_status(locked)
             locked.rejection_reason = ""
             locked.save(update_fields=["status", "rejection_reason", "updated_at"])
             notify_admins_listing_submitted(locked)
@@ -534,9 +579,20 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
     def disapprove(self, request, pk=None):
         listing = self.get_object()
 
+        if listing.status == Listing.Status.RESERVED:
+            return Response(
+                {
+                    "detail": (
+                        "Tangazo lina reservation. Shughulikia reservation "
+                        "ya mnunuzi kwanza."
+                    ),
+                    "code": "LISTING_RESERVED",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         if listing.status not in (
             Listing.Status.LIVE,
-            Listing.Status.RESERVED,
             Listing.Status.PENDING_APPROVAL,
             Listing.Status.PAID_PENDING_APPROVAL,
         ):
@@ -717,6 +773,20 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         is_hard = request.query_params.get(
             "hard", "false"
         ).lower() in ("true", "1", "yes")
+
+        if (
+            not request.user.is_staff
+            and listing.status == Listing.Status.RESERVED
+        ):
+            return Response(
+                {
+                    "detail": (
+                        "Tangazo lenye reservation haliwezi kufutwa."
+                    ),
+                    "code": "LISTING_RESERVED",
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
 
         if not (request.user.is_staff and is_hard):
             listing.delete(
@@ -975,6 +1045,7 @@ class CategoryDetailsViewSet(viewsets.ModelViewSet):
                 ).exists():
                     raise IntegrityError("already_exists")
                 serializer.save(listing=listing)
+                requeue_for_review(listing, request.user)
         except IntegrityError:
             return Response(
                 {"detail": self.already_exists_message},
@@ -1041,7 +1112,13 @@ class CategoryDetailsViewSet(viewsets.ModelViewSet):
             obj, data=request.data, partial=partial,
         )
         serializer.is_valid(raise_exception=True)
+        changed = any(
+            getattr(obj, k, None) != v
+            for k, v in serializer.validated_data.items()
+        )
         serializer.save()
+        if changed:
+            requeue_for_review(listing, request.user)
 
         return Response(serializer.data)
 
@@ -1056,6 +1133,7 @@ class CategoryDetailsViewSet(viewsets.ModelViewSet):
 
         obj = get_object_or_404(self.detail_model, listing=listing)
         obj.delete()
+        requeue_for_review(listing, request.user)
 
         return Response(
             {"detail": self.deleted_message},
@@ -1278,6 +1356,8 @@ class ListingImageViewSet(viewsets.ModelViewSet):
                 ordering=ordering,
             )
 
+        requeue_for_review(listing, request.user)
+
         return Response(
             self.get_serializer(image_object).data,
             status=status.HTTP_201_CREATED,
@@ -1375,6 +1455,8 @@ class ListingImageViewSet(viewsets.ModelViewSet):
                     ).update(is_primary=False)
                     next_image.is_primary = True
                     next_image.save(update_fields=["is_primary"])
+
+        requeue_for_review(listing, request.user)
 
         return Response(
             {"detail": "Picha imefutwa."},
@@ -1478,6 +1560,10 @@ class ListingFeePaymentView(APIView):
             existing_fee is not None
             and existing_fee.payment_status == ListingFee.PaymentStatus.PAID
         ):
+            # Ada imelipwa lakini tangazo limebaki nyuma: lisogeze.
+            if listing.status in FEE_PAYABLE_STATUSES:
+                listing.status = Listing.Status.PAID_PENDING_APPROVAL
+                listing.save(update_fields=["status", "updated_at"])
             return Response(
                 {
                     "detail": "Ada ya tangazo hili tayari imelipwa.",
@@ -1572,6 +1658,7 @@ class ListingFeePaymentView(APIView):
                 listing.status = (
                     Listing.Status.PAID_PENDING_APPROVAL
                     if listing.status in FEE_PAYABLE_STATUSES
+                    and not fee_unconfigured
                     else Listing.Status.PENDING_APPROVAL
                 )
                 listing.save(update_fields=["status", "updated_at"])
@@ -1612,6 +1699,17 @@ class ListingFeePaymentView(APIView):
             from apps.credits.services import consume_credit
 
             with db_tx.atomic():
+                # Funga rekodi ya ada: ombi la pili (double-click) lisikate
+                # credit nyingine.
+                existing_fee = ListingFee.objects.select_for_update().get(
+                    pk=existing_fee.pk,
+                )
+                if existing_fee.payment_status == ListingFee.PaymentStatus.PAID:
+                    return Response(
+                        {"detail": "Ada ya tangazo hili tayari imelipwa."},
+                        status=status.HTTP_200_OK,
+                    )
+
                 if not consume_credit(user=request.user, service_key="listing"):
                     return Response(
                         {"detail": "Hakuna listing credits za kutosha."},

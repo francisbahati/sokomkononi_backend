@@ -100,7 +100,11 @@ def _route_refund(order_id, event):
     module_path, func_name = target
     try:
         handler = getattr(importlib.import_module(module_path), func_name)
-        handler(ref_id=ref_id_int, reason=event.get("reason", ""))
+        kwargs = {"ref_id": ref_id_int, "reason": event.get("reason", "")}
+        if prefix == "LSF":
+            # Ili refund ya order ya zamani isifute malipo mapya.
+            kwargs["order_id"] = order_id
+        handler(**kwargs)
     except ObjectDoesNotExist:
         return IGNORED
     except Exception:
@@ -148,7 +152,11 @@ def _verify_amount(prefix, ref_id_int, reported_amount, order_id, event=None):
 
     expected = Decimal(str(expected)).quantize(Decimal("0.01"))
 
-    if reported != expected:
+    # create_order inatuma int(amount) kwa FimiPay, kwa hiyo ada yenye senti
+    # hurudi bila senti. Hiyo si upungufu wa malipo.
+    charged = Decimal(int(expected)).quantize(Decimal("0.01"))
+
+    if reported not in (expected, charged):
         direction = "UNDERPAYMENT" if reported < expected else "OVERPAYMENT"
         WebhookDiscrepancy.objects.create(
             order_id=order_id, prefix=prefix, ref_id=ref_id_int,
@@ -231,7 +239,9 @@ def _route_success(order_id, event):
         )
         return IGNORED
 
-    if not _verify_amount(prefix, ref_id_int, event.get("amount"), order_id):
+    if not _verify_amount(
+        prefix, ref_id_int, event.get("amount"), order_id, event,
+    ):
         logger.error(
             "Webhook REJECTED for order_id=%s (amount mismatch)", order_id,
         )

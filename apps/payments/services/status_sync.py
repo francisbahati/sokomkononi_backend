@@ -8,7 +8,7 @@ logger = logging.getLogger(__name__)
 SYNC_SOURCES = [
     {"model":"listings.ListingFee","pending_field":"payment_status","pending_value":"PENDING",
      "reference_field":"payment_reference","user_field":"seller",
-     "ref_attr":"listing_id",
+     "ref_attr":"listing_id","time_field":"updated_at",
      "handler":("apps.listings.services.listing_payment","mark_listing_fee_as_paid_from_webhook")},
     {"model":"boosting.ListingBoost","pending_field":"payment_status","pending_value":"PENDING",
      "reference_field":"payment_reference","user_field":"seller",
@@ -52,7 +52,8 @@ def _fimipay_success(ref):
 def _sync_source(src, user=None, since_hours=48, dry_run=False, no_time_filter=False):
     M = _get_model(src["model"])
     f = {src["pending_field"]: src["pending_value"]}
-    if not no_time_filter: f["created_at__gte"] = timezone.now() - timedelta(hours=since_hours)
+    if not no_time_filter:
+        f[src.get("time_field", "created_at") + "__gte"] = timezone.now() - timedelta(hours=since_hours)
     if user: f[src["user_field"]] = user
     _ensure_db()
     try:

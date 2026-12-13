@@ -67,9 +67,15 @@ def _get_promotion_info(obj, type_key):
         amount_paid = Decimal(str(getattr(obj, "fee", 0) or 0))
         payment_reference = getattr(obj, "payment_reference", "") or ""
 
+    # ── Ada ya tangazo (ListingFee) ────────────────────────
+    elif type_key == "listing_fee":
+        user = getattr(obj, "seller", None)
+        amount_paid = Decimal(str(getattr(obj, "amount", 0) or 0))
+        payment_reference = getattr(obj, "payment_reference", "") or ""
+
     # Refund ya pesa halisi tu: promotion lazima iwe imelipwa (PAID).
     # PENDING/FAILED hazina pesa ya kurejesha.
-    if type_key in ("boost", "leading", "advertise"):
+    if type_key in ("boost", "leading", "advertise", "listing_fee"):
         pay_status = getattr(obj, "payment_status", None)
         if pay_status is not None and str(pay_status).upper() != "PAID":
             amount_paid = Decimal("0.00")
@@ -119,9 +125,16 @@ def refund_promotion(obj, type_key, reason=""):
         return None
 
     # ── Angalia kama refund tayari ipo ────────────────────
+    # Rekodi ya ada hutumika tena baada ya kulipwa upya, kwa hiyo refund ya
+    # malipo ya zamani isizuie refund ya malipo mapya.
+    same_payment = (
+        {"payment_reference": info["payment_reference"]}
+        if type_key == "listing_fee" else {}
+    )
     existing = Refund.objects.filter(
         promotion_type=type_key.upper(),
         promotion_id=obj.pk,
+        **same_payment,
         status__in=[
             Refund.Status.PENDING,
             Refund.Status.PROCESSING,
@@ -142,6 +155,9 @@ def refund_promotion(obj, type_key, reason=""):
         promotion_id=obj.pk,
         listing_id=info["listing_id"],
         user=info["user"],
+        # Snapshot ya mawasiliano: admin anaihitaji ili kumlipa mteja.
+        user_phone=str(getattr(info["user"], "phone", "") or "")[:20],
+        user_email=getattr(info["user"], "email", "") or "",
         amount_paid=info["amount_paid"],
         amount_refunded=Decimal("0.00"),
         status=Refund.Status.PENDING,
@@ -251,6 +267,21 @@ def _sync_source_after_refund(refund):
                 refunded_at=now,
                 updated_at=now,
             )
+        elif refund.promotion_type == Refund.PromotionType.LISTING_FEE:
+            from apps.listings.models import ListingFee
+            from apps.listings.services.listing_payment import (
+                mark_listing_fee_as_refunded,
+            )
+
+            # Malipo yaleyale tu: refund ya zamani isiguse malipo mapya.
+            fee = ListingFee.objects.filter(
+                pk=refund.promotion_id,
+                payment_reference=refund.payment_reference,
+            ).first()
+            if fee is not None:
+                mark_listing_fee_as_refunded(
+                    ref_id=fee.listing_id, reason=refund.reason,
+                )
         elif refund.promotion_type in (
             Refund.PromotionType.BOOST,
             Refund.PromotionType.LEADING,
@@ -312,7 +343,10 @@ def _notify_user_refund_pending(refund, obj, type_key):
                     "kushughulikiwa. Tutawasiliana nawe hivi karibuni."
                 ).format(
                     amount=f"{refund.amount_paid:,.0f}",
-                    type=type_key,
+                    type=(
+                        _("ada ya tangazo")
+                        if type_key == "listing_fee" else type_key
+                    ),
                 ),
                 related_object_type="refunds.Refund",
                 related_object_id=refund.pk,

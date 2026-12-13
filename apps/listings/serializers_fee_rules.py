@@ -69,6 +69,8 @@ class ListingFeeRuleSerializer(serializers.ModelSerializer):
         # Default to FLAT if fee_mode not provided
         if not fee_mode:
             fee_mode = "FLAT"
+            # Model default ni PERCENTAGE; hifadhi mode tuliyoikagua.
+            attrs["fee_mode"] = fee_mode
 
         # Enforce a positive fee for the active mode.
         if fee_mode == "FLAT":

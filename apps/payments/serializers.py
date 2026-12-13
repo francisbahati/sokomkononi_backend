@@ -69,12 +69,19 @@ class PayoutSerializer(serializers.ModelSerializer):
 # ============================================================
 class RefundSerializer(serializers.ModelSerializer):
     user_name = serializers.CharField(source="user.name", read_only=True)
-    user_phone = serializers.CharField(read_only=True)
-    user_email = serializers.EmailField(read_only=True)
+    user_phone = serializers.SerializerMethodField()
+    user_email = serializers.SerializerMethodField()
     user_payment_method = serializers.CharField(read_only=True)
     processed_by_name = serializers.CharField(
         source="processed_by.name", read_only=True,
     )
+
+    # Rekodi za zamani hazina snapshot: tumia taarifa za akaunti.
+    def get_user_phone(self, obj):
+        return obj.user_phone or getattr(obj.user, "phone", "") or ""
+
+    def get_user_email(self, obj):
+        return obj.user_email or getattr(obj.user, "email", "") or ""
 
     class Meta:
         model = Refund

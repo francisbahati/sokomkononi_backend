@@ -29,7 +29,27 @@ def _audit(request, action, model, pk, details="", params=None):
         )
 
 
+# Models ambazo hazionyeshwi wala kuguswa kupitia kikapu (API ya trash).
+_TRASH_HIDDEN_MODELS = {"leads.lead"}
+
+
+def _is_hidden(model):
+    # Imefichwa kwa jina, au model yenyewe haitumii kikapu.
+    return (
+        model._meta.label_lower in _TRASH_HIDDEN_MODELS
+        or not getattr(model, "soft_delete_enabled", True)
+    )
+
+
 def _resolve_model(type_str):
+    """Model ya aina iliyoombwa; None kama haipo au imefichwa."""
+    model = _lookup_model(type_str)
+    if model is None or _is_hidden(model):
+        return None
+    return model
+
+
+def _lookup_model(type_str):
     if not type_str:
         return None
     if "." in type_str:
@@ -434,6 +454,8 @@ class TrashOverviewView(APIView):
         for model in apps.get_models():
             if not issubclass(model, SoftDeleteModel) or model._meta.abstract:
                 continue
+            if _is_hidden(model):
+                continue
             out.append({
                 "type": f"{model._meta.app_label}.{model.__name__}",
                 "app": model._meta.app_label,
@@ -615,6 +637,13 @@ class TrashEmptyByTypeView(APIView):
                 status=status.HTTP_404_NOT_FOUND,
             )
 
+        body = request.data if isinstance(request.data, dict) else {}
+        if body.get("confirm") != "DELETE ALL":
+            return Response(
+                {"detail": 'Tuma {"confirm": "DELETE ALL"} ili kuthibitisha.'},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
         deleted = skipped = 0
         protected_objs = []
         for obj in model.all_objects.filter(is_deleted=True).iterator():
@@ -686,6 +715,8 @@ class TrashEmptyAllView(APIView):
         deleted = skipped = 0
         for model in apps.get_models():
             if not issubclass(model, SoftDeleteModel) or model._meta.abstract:
+                continue
+            if _is_hidden(model):
                 continue
             for obj in model.all_objects.filter(is_deleted=True).iterator():
                 try:

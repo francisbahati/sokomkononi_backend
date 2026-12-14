@@ -351,6 +351,39 @@ class MyTransactionsView(APIView):
                 "credits": credits,
             })
 
+        # SUCCESS FEE (ada ya kupakua ripoti ya miamala)
+        # FIX: ada hii ilihesabiwa kwenye mapato (revenue) lakini haikuwepo
+        # kwenye orodha ya mtumiaji, kwa hiyo hakuiona. Credit haina malipo
+        # (inaonekana kwenye Historia ya Matumizi ya credits), kwa hiyo
+        # tunaonyesha tu zilizolipiwa kwa pesa (amount > 0).
+        from .models import SuccessFeePayment
+
+        for item in SuccessFeePayment.objects.filter(
+            user=user,
+            payment_status=SuccessFeePayment.PaymentStatus.PAID,
+            amount__gt=0,
+        ).order_by("-created_at"):
+            purpose = (
+                "Download report"
+                if not item.purpose or item.purpose == "download"
+                else item.purpose
+            )
+            records.append({
+                "id": f"sf_{item.pk}",
+                "raw_id": item.pk,
+                "source": "success_fee",
+                "ref": item.payment_reference or f"SFE-{item.pk}",
+                "type": "success_fee",
+                "title": f"Ada ya Mafanikio — {purpose}",
+                "amount": item.amount,
+                "status": "COMPLETED",
+                "payment_status": "PAID",
+                "payment_reference": item.payment_reference,
+                "method": None,
+                "paid_at": item.paid_at,
+                "created_at": item.created_at,
+            })
+
         records.sort(key=lambda r: r["created_at"], reverse=True)
 
         paginator = MyTransactionsPagination()

@@ -412,7 +412,22 @@ class ListingBoostViewSet(viewsets.ModelViewSet):
     def cancel(self, request, pk=None):
         boost = get_object_or_404(self.get_queryset(), pk=pk)
 
-        serializer = BoostCancelSerializer(data=request.data)
+        # Boost ambayo haijalipiwa (payment PENDING) haina madhara ya kughairi,
+        # kwa hiyo `confirm` isiwe sharti kwake: mobile app (na toleo la zamani
+        # la web) hutuma mwili tupu `{}` na ilipata 400. Boost iliyolipiwa/hai
+        # bado inahitaji `confirm: true`.
+        data = (
+            request.data.copy()
+            if hasattr(request.data, "copy")
+            else dict(request.data)
+        )
+        if (
+            boost.payment_status == ListingBoost.PaymentStatus.PENDING
+            and "confirm" not in data
+        ):
+            data["confirm"] = True
+
+        serializer = BoostCancelSerializer(data=data)
         serializer.is_valid(raise_exception=True)
 
         boost = cancel_boost(boost=boost, user=request.user)

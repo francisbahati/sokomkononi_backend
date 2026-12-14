@@ -5,6 +5,11 @@ from django.utils import timezone
 class SoftDeleteQuerySet(models.QuerySet):
     def delete(self, *, by=None, reason="", **kwargs):
         """Bulk soft-delete. Only touches currently-alive rows."""
+        # Model zisizoingia kwenye kikapu (soft_delete_enabled = False)
+        # zinafutwa kabisa, sawa na delete() ya instance moja.
+        if not getattr(self.model, "soft_delete_enabled", True):
+            return super().delete()
+
         now = timezone.now()
         count = self.filter(is_deleted=False).update(
             is_deleted=True,

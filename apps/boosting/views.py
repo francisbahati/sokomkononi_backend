@@ -302,9 +302,15 @@ class ListingBoostViewSet(viewsets.ModelViewSet):
             status=ListingBoost.BoostStatus.ACTIVE,
             expires_at__gt=timezone.now(),
         ).first()
-        pending = boosts.filter(
-            payment_status=ListingBoost.PaymentStatus.PENDING,
-        ).first()
+        # Boost iliyoghairiwa/iliyoisha isihesabiwe kama "pending", hata kama
+        # payment_status yake bado ni PENDING (vinginevyo panel ya pending
+        # inarudi baada ya cancel).
+        pending = (
+            boosts
+            .filter(payment_status=ListingBoost.PaymentStatus.PENDING)
+            .exclude(status__in=["CANCELLED", "EXPIRED"])
+            .first()
+        )
 
         return Response({
             "listing_id": listing.id,

@@ -594,6 +594,7 @@ CELERY_BEAT_SCHEDULE = {
     "expire-stale-reservations": {"task": "transactions.expire_stale_reservations", "schedule": crontab(minute="*")},
     "reconcile-stuck-reserved": {"task": "transactions.reconcile_stuck_reserved_listings", "schedule": crontab(minute="*/5")},
     "expire-unpaid-reservations": {"task": "transactions.expire_unpaid_reservations", "schedule": crontab(minute="*/10")},
+    "expire-overdue-payments": {"task": "transactions.expire_overdue_payments", "schedule": crontab(minute="*/5")},
     "expire-stale-inspections": {"task": "transactions.expire_stale_inspections", "schedule": crontab(minute="*/15")},
     "warn-expiring-reservations": {"task": "transactions.warn_expiring_reservations", "schedule": crontab(minute=0)},
     "expire-stale-boosts": {"task": "boosting.expire_stale_boosts", "schedule": crontab(minute="*/15")},

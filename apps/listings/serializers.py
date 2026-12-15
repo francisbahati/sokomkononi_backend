@@ -141,16 +141,18 @@ def _seller_contact_visible(request, seller, field_name):
         if request.user.id == seller.id or request.user.is_staff:
             return True
 
+    # Faragha kwa chaguo-msingi: kama muuzaji hana preferences (au zimeshindwa
+    # kusomwa), usionyeshe simu/email hadharani. Awali ilirudisha True na
+    # kufichua mawasiliano ya kila muuzaji asiye na preferences.
     try:
         prefs = seller.preferences
-        if field_name == "phone" and not prefs.show_phone:
-            return False
-        if field_name == "email" and not prefs.show_email:
-            return False
     except Exception:
-        pass
-
-    return True
+        return False
+    if field_name == "phone":
+        return bool(getattr(prefs, "show_phone", False))
+    if field_name == "email":
+        return bool(getattr(prefs, "show_email", False))
+    return False
 
 
 PRIVATE_LISTING_FIELDS = (
@@ -172,10 +174,28 @@ def _hide_private_fields(data, request, obj):
     return data
 
 
+def _pick_primary_image(obj):
+    """
+    Chagua picha kuu kutoka `obj.images` iliyo-prefetch-iwa (hakuna query
+    ya ziada kwa kila listing). `.filter()/.order_by()` kwenye prefetched
+    manager ingerudia DB kila mara (N+1).
+    """
+    images = list(obj.images.all())
+    if not images:
+        return None
+    for img in images:
+        if img.is_primary:
+            return img
+    return sorted(
+        images, key=lambda i: (i.ordering, i.created_at),
+    )[0]
+
+
 # ============================================================================
 # LISTING LIST
 # ============================================================================
 class ListingListSerializer(serializers.ModelSerializer):
+    seller_id = serializers.IntegerField(read_only=True)
     seller_name = serializers.CharField(source="seller.name", read_only=True)
     seller_phone = serializers.SerializerMethodField()
     seller_email = serializers.SerializerMethodField()
@@ -209,6 +229,7 @@ class ListingListSerializer(serializers.ModelSerializer):
         model = Listing
         fields = [
             "id",
+            "seller_id",
             "title",
             "price",
             "location",
@@ -218,6 +239,7 @@ class ListingListSerializer(serializers.ModelSerializer):
             "attributes",
             "status",
             "status_label",
+            "approved_at",
             "payment_status",
             "payment_label",
             "fee_amount",
@@ -310,9 +332,7 @@ class ListingListSerializer(serializers.ModelSerializer):
         return fee.payment_status == "PAID"
 
     def get_primary_image(self, obj):
-        image = obj.images.filter(is_primary=True).first()
-        if not image:
-            image = obj.images.order_by("ordering", "created_at").first()
+        image = _pick_primary_image(obj)
         if not image:
             return None
         for attr in ("card", "detail", "image"):
@@ -801,9 +821,7 @@ class AdminPendingListingSerializer(serializers.ModelSerializer):
         return fee.payment_status == "PAID"
 
     def get_primary_image(self, obj):
-        image = obj.images.filter(is_primary=True).first()
-        if not image:
-            image = obj.images.order_by("ordering", "created_at").first()
+        image = _pick_primary_image(obj)
         if not image:
             return None
         for attr in ("card", "detail", "image"):

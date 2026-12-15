@@ -310,6 +310,17 @@ class TransactionViewSet(viewsets.GenericViewSet):
         payment_reference = (request.data.get("payment_reference") or "").strip()
 
         if payment_reference:
+            # Usalama: mnunuzi (asiye staff) hawezi "kuthibitisha" malipo kwa
+            # reference ya kujiandikia. Njia pekee zinazoruhusiwa ni credits/
+            # free; malipo ya FimiPay yanathibitishwa na webhook ya server.
+            if (
+                not request.user.is_staff
+                and payment_reference.lower() not in ("credits", "free")
+            ):
+                raise ValidationError(
+                    "Reference ya malipo haikubaliki. Tumia njia ya malipo "
+                    "(mobile/card); uthibitisho unafanywa na mfumo."
+                )
             reservation = confirm_reservation_payment(
                 reservation=reservation,
                 payment_reference=payment_reference,

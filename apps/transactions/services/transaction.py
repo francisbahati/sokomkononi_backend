@@ -187,6 +187,22 @@ def submit_buyer_decision(*, transaction, buyer, decision, note=""):
             listing.save(update_fields=["status", "updated_at"])
             listing_reopened = True
 
+        # Funga pia Reservation na InspectionPeriod ili zisibaki ACTIVE
+        # (vinginevyo cron za expire zinaendelea kuzigusa transaction
+        # iliyoghairiwa na kutuma arifa zisizo sahihi).
+        reservation = getattr(transaction, "reservation", None)
+        if reservation and reservation.status in [
+            Reservation.Status.PENDING_PAYMENT, Reservation.Status.ACTIVE,
+        ]:
+            reservation.status = Reservation.Status.CANCELLED
+            reservation.save(update_fields=["status", "updated_at"])
+        inspection = getattr(transaction, "inspection_period", None)
+        if inspection and inspection.status in [
+            InspectionPeriod.Status.PENDING, InspectionPeriod.Status.ACTIVE,
+        ]:
+            inspection.status = InspectionPeriod.Status.CANCELLED
+            inspection.save(update_fields=["status", "updated_at"])
+
     transaction.save(update_fields=[
         "buyer_decision", "buyer_decision_note", "buyer_decision_at",
         "status", "cancelled_at", "cancellation_reason", "updated_at",

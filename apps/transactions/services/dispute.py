@@ -223,6 +223,8 @@ def _resolve_as_completed(*, transaction, note, now, admin_user=None):
         lang = user_lang(recipient)
 
         def _send(recipient=recipient, lang=lang):
+          # Arifa isivunje commit-hook: kosa linalogiwa tu.
+          try:
             with override(lang):
                 create_notification(
                     recipient=recipient,
@@ -240,6 +242,11 @@ def _resolve_as_completed(*, transaction, note, now, admin_user=None):
                     related_object_id=transaction.id,
                     action_url=f"/transactions/{transaction.id}",
                 )
+          except Exception:
+            logger.exception(
+                "completion notification failed: txn=%s recipient=%s",
+                transaction.id, getattr(recipient, "pk", None),
+            )
 
         db_transaction.on_commit(_send)
 
@@ -300,14 +307,19 @@ def _resolve_as_cancelled(
                 _message = _(
                     "Mgogoro wa Transaction #{id} umetatuliwa na "
                     "msimamizi. Transaction imeghairiwa na tangazo "
-                    "limerudishwa kwenye hali ya AVAILABLE."
+                    "limerudishwa hewani."
+                ).format(id=transaction.id) if listing_reopened else _(
+                    "Mgogoro wa Transaction #{id} umetatuliwa na "
+                    "msimamizi. Transaction imeghairiwa."
                 ).format(id=transaction.id)
             else:
                 _title = _("Transaction imeghairiwa na msimamizi")
                 _message = _(
                     "Transaction #{id} imeghairiwa na msimamizi. "
-                    "Sababu: {reason}. Tangazo limerudishwa hewani."
+                    "Sababu: {reason}."
                 ).format(id=transaction.id, reason=note or "—")
+                if listing_reopened:
+                    _message += " " + _("Tangazo limerudishwa hewani.")
             # Arifa isivunje kughairi: savepoint kila mpokeaji, kosa linalogiwa tu.
             try:
                 with db_transaction.atomic():

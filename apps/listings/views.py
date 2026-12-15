@@ -78,6 +78,7 @@ from .services.listing_moderation import (
 )
 
 from .views_helpers import require_int_listing_id
+from .filters import ListingFilter
 from django.core.files.base import ContentFile
 from apps.core.watermark import add_watermark
 from django.utils.decorators import method_decorator
@@ -135,6 +136,39 @@ def requeue_for_review(listing, user):
     if updated:
         listing.status = new_status
         notify_admins_listing_submitted(listing)
+
+
+def _reserved_times_subquery():
+    """
+    Idadi ya reservations za listing (sawa na serializers._reserved_times)
+    kama annotation moja — inaondoa query moja kwa kila listing kwenye list.
+    """
+    from django.db.models import IntegerField, OuterRef, Subquery
+    from django.db.models.functions import Coalesce
+    from apps.transactions.models import Reservation
+
+    counted = (
+        Reservation.objects
+        .filter(transaction__listing_id=OuterRef("pk"))
+        .filter(
+            Q(payment_status__in=[
+                Reservation.PaymentStatus.PAID,
+                Reservation.PaymentStatus.REFUNDED,
+            ])
+            | Q(status__in=[
+                Reservation.Status.ACTIVE,
+                Reservation.Status.EXPIRED,
+                Reservation.Status.COMPLETED,
+            ])
+        )
+        .order_by()
+        .values("transaction__listing_id")
+        .annotate(c=Count("pk"))
+        .values("c")[:1]
+    )
+    return Coalesce(
+        Subquery(counted, output_field=IntegerField()), 0,
+    )
 
 
 # ============================================================================
@@ -196,13 +230,10 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         filters.OrderingFilter,
     ]
 
-    filterset_fields = [
-        "category",
-        "status",
-        "is_featured",
-        "seller",
-        "is_boosted",
-    ]
+    # `ids=1,2,3` (max 200) — inatumiwa na frontend kupakia listings
+    # zilizotazamiwa/zilizohifadhiwa kwa request MOJA. Visibility bado
+    # inadhibitiwa na get_queryset().
+    filterset_class = ListingFilter
 
     search_fields = [
         "title",
@@ -222,7 +253,9 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     queryset = Listing.objects.select_related(
         "seller",
+        "seller__preferences",
         "category",
+        "listing_fee",
     ).prefetch_related(
         "images",
         "property_details",
@@ -240,6 +273,10 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                 output_field=DateTimeField(),
             ),
         )
+        if self.action == "list":
+            queryset = queryset.annotate(
+                reserved_times_annot=_reserved_times_subquery(),
+            )
         user = self.request.user
 
         public_statuses = [
@@ -689,6 +726,17 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         listing = self.get_object()
         self.check_object_permissions(request, listing)
 
+        # Idempotent: ukaguzi wa SOLD lazima uwe KWANZA (awali ulikuwa baada
+        # ya ukaguzi wa hali, hivyo tawi hili halikufikiwa kamwe na ombi la
+        # pili lilipata 400).
+        if listing.status == Listing.Status.SOLD:
+            return Response(
+                ListingDetailSerializer(
+                    listing, context={"request": request},
+                ).data,
+                status=status.HTTP_200_OK,
+            )
+
         if listing.status not in (
             Listing.Status.LIVE,
             Listing.Status.RESERVED,
@@ -700,14 +748,6 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
                     "Inaweza kuwa SOLD tu kutoka LIVE, RESERVED, au PAUSED."
                 )},
                 status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        if listing.status == Listing.Status.SOLD:
-            return Response(
-                ListingDetailSerializer(
-                    listing, context={"request": request},
-                ).data,
-                status=status.HTTP_200_OK,
             )
 
         listing.status = Listing.Status.SOLD

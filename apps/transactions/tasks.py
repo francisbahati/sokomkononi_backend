@@ -268,6 +268,22 @@ def expire_unpaid_reservations():
                         "cancellation_reason", "updated_at",
                     ])
 
+                # DealRoom isibaki ACCEPTED/RESERVED baada ya reservation
+                # kuisha — sawazisha na transaction iliyoghairiwa.
+                from apps.deals.models import DealRoom
+                if transaction.deal_room_id:
+                    DealRoom.objects.filter(
+                        pk=transaction.deal_room_id,
+                    ).exclude(
+                        status__in=[
+                            DealRoom.Status.COMPLETED,
+                            DealRoom.Status.CANCELLED,
+                        ],
+                    ).update(
+                        status=DealRoom.Status.CANCELLED,
+                        updated_at=now,
+                    )
+
                 listing = Listing.objects.select_for_update().filter(
                     pk=transaction.listing_id
                 ).first()
@@ -492,6 +508,20 @@ def notify_waiting_list_expiring():
 # ============================================================
 # RECONCILE STUCK RESERVED LISTINGS
 # ============================================================
+ACCEPTED_DEAL_GRACE_HOURS = 72
+
+
+def _has_recent_accepted_deal(listing):
+    from apps.deals.models import DealRoom
+    return DealRoom.objects.filter(
+        listing=listing,
+        status=DealRoom.Status.ACCEPTED,
+        updated_at__gte=(
+            timezone.now() - timedelta(hours=ACCEPTED_DEAL_GRACE_HOURS)
+        ),
+    ).exists()
+
+
 @shared_task(name="transactions.reconcile_stuck_reserved_listings")
 def reconcile_stuck_reserved_listings():
     """
@@ -508,6 +538,8 @@ def reconcile_stuck_reserved_listings():
 
     now = timezone.now()
     holding = [
+        Transaction.Status.PENDING,
+        Transaction.Status.RESERVATION_PENDING,
         Transaction.Status.RESERVED,
         Transaction.Status.INSPECTION,
         Transaction.Status.READY_FOR_FINAL_PAYMENT,
@@ -538,6 +570,8 @@ def reconcile_stuck_reserved_listings():
                     listing=listing, status__in=holding,
                 ).exists():
                     continue
+                if _has_recent_accepted_deal(listing):
+                    continue
                 listing.status = Listing.Status.LIVE
                 listing.save(update_fields=["status", "updated_at"])
             reopened += 1
@@ -557,3 +591,21 @@ def reconcile_stuck_reserved_listings():
         failed,
     )
     return {"reopened": reopened, "failed": failed}
+
+
+# ============================================================
+# EXPIRE OVERDUE FINAL PAYMENTS
+# ============================================================
+@shared_task(name="transactions.expire_overdue_payments")
+def expire_overdue_payments_task():
+    """
+    - Mnunuzi hakulipa ndani ya saa 72 -> transaction inaghairiwa, mali
+      inarudi sokoni.
+    - Muuzaji hakujibu uthibitisho wa malipo ndani ya saa 1 -> rufaa admin.
+    Awali service hii haikuwa na task wala beat entry, kwa hiyo muda
+    haukuwa ukitekelezwa.
+    """
+    from .services.payment_expiry import expire_overdue_payments
+    result = expire_overdue_payments()
+    logger.info("expire_overdue_payments: %s", result)
+    return result

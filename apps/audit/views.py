@@ -1,5 +1,7 @@
 # apps/audit/views.py
 
+import logging
+
 from apps.core.permissions import IsSuperUser as IsSuperUser2FA
 from apps.core.admin_2fa import IsAdminWith2FA
 from rest_framework import permissions, status, viewsets
@@ -8,6 +10,8 @@ from rest_framework.response import Response
 
 from .models import AuditLog
 from .serializers import AuditLogSerializer
+
+logger = logging.getLogger(__name__)
 
 
 def _request_lang(request):
@@ -91,13 +95,10 @@ class AuditLogViewSet(viewsets.GenericViewSet):
                 action="audit.deleted",
                 target="AuditLog",
                 target_id=obj_id,
-                details={
-                    "sw": f"Log imefutwa: kitendo={obj_action} msimamizi={obj_admin}",
-                    "en": f"Deleted log: action={obj_action} admin={obj_admin}",
-                },
+                params={"name": obj_action, "admin": obj_admin},
             )
         except Exception:
-            pass
+            logger.exception("audit: failed to log audit.deleted")
 
         return Response(status=status.HTTP_204_NO_CONTENT)
 
@@ -122,16 +123,13 @@ class AuditLogViewSet(viewsets.GenericViewSet):
                 action="audit.cleared",
                 target="AuditLog",
                 target_id=None,
-                details={
-                    "sw": f"Logs {count} zimefutwa.",
-                    "en": f"Cleared {count} audit logs.",
-                },
+                params={"count": count},
             )
         except Exception:
-            pass
+            logger.exception("audit: failed to log audit.cleared")
 
         en = _request_lang(request) == "en"
         return Response({
             "deleted": count,
-            "detail": f"Cleared {count} logs." if en else f"Logs {count} zimefutwa.",
+            "detail": f"Cleared {count} logs." if en else f"Kumbukumbu {count} zimefutwa.",
         })

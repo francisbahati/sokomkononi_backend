@@ -19,6 +19,7 @@ from django.views.decorators.csrf import csrf_exempt
 from rest_framework.exceptions import ValidationError
 
 from .fimipay import verify_webhook_signature, is_paid
+from .errors import PermanentPaymentRejection
 from .order_ids import parse_order_id
 
 logger = logging.getLogger(__name__)
@@ -252,6 +253,29 @@ def _route_success(order_id, event):
     )
 
 
+def _record_rejection(order_id, ref_id_int, payment_reference, exc):
+    """Andika WebhookDiscrepancy; kushindwa kuandika kusivunje jibu la webhook."""
+    try:
+        from .models import WebhookDiscrepancy
+        try:
+            prefix = parse_order_id(order_id)[0]
+        except (ValueError, TypeError):
+            prefix = ""
+        WebhookDiscrepancy.objects.create(
+            order_id=order_id,
+            prefix=prefix,
+            ref_id=ref_id_int,
+            reason="handler_rejected",
+            raw_payload={
+                "order_id": order_id,
+                "payment_reference": payment_reference,
+                "error": str(exc),
+            },
+        )
+    except Exception:
+        logger.exception("Could not record WebhookDiscrepancy for %s", order_id)
+
+
 def _call_success_handler(order_id, target, ref_id_int, payment_reference):
     module_path, func_name = target
     try:
@@ -262,6 +286,14 @@ def _call_success_handler(order_id, target, ref_id_int, payment_reference):
         )
     except ObjectDoesNotExist:
         logger.exception("Webhook: record missing for %s", order_id)
+        return IGNORED
+    except PermanentPaymentRejection as exc:
+        # Kosa la kudumu (mfano payment_reference imetumika): kujaribu tena
+        # hakutasaidia, kwa hiyo si RETRY. Linarekodiwa ili lichunguzwe.
+        logger.error(
+            "Webhook REJECTED permanently for %s: %s", order_id, exc,
+        )
+        _record_rejection(order_id, ref_id_int, payment_reference, exc)
         return IGNORED
     except ValidationError:
         logger.exception("Webhook: retryable error for %s", order_id)

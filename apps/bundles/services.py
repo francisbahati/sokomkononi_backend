@@ -122,6 +122,7 @@ from apps.payments.fimipay import (
     is_paid,
     normalize_payment_method as _fp_normalize_method,
 )
+from apps.payments.errors import PermanentPaymentRejection
 from apps.payments.order_ids import make_order_id, parse_order_id
 
 
@@ -221,7 +222,7 @@ def mark_purchase_paid_from_webhook(*, ref_id, payment_reference):
 
     ref = (payment_reference or "").strip()
     if ref and BundlePurchase.objects.filter(payment_reference=ref).exclude(pk=purchase.pk).exists():
-        raise ValidationError("Payment reference hii tayari imetumika.")
+        raise PermanentPaymentRejection("Payment reference hii tayari imetumika.")
 
     now = timezone.now()
     expires_at = now + timedelta(days=purchase.bundle.validity_days)

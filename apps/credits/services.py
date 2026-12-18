@@ -157,3 +157,73 @@ def grant_bundle_credits(
             UserService.objects.create(
                 user=user, service_key=key, expires_at=expires_at,
             )
+
+@transaction.atomic
+def revoke_bundle_credits(
+    *,
+    user,
+    credits,
+    services=None,
+    reference="",
+):
+    """
+    Rudisha (ondoa) credits ambazo bundle ilitoa — hutumika marejesho yanapofanyika.
+
+    `credits`  : snapshot ya purchase, mfano {"listing": 5, "boost": 2}.
+    `services` : service keys za kufuta (caller ameshaondoa zile ambazo
+                 purchase nyingine hai bado inazihitaji).
+
+    Sheria:
+      * remaining haiendi chini ya 0 (PositiveIntegerField). Mteja akishatumia
+        sehemu, tunaondoa kilichobaki tu; upungufu unarudishwa kwenye matokeo.
+      * `total` inapunguzwa kwa idadi ile ile (isipungue chini ya 0).
+      * expires_at HAIRUDISHWI nyuma (grant_bundle_credits inarefusha safu nzima,
+        hatuna muda wa awali).
+      * Kiasi kilichoondolewa kinarekodiwa kwenye CreditUsage (reference ya
+        marejesho) ili kionekane kwenye historia ya salio.
+
+    Inarudisha {"removed": {key: n}, "shortfall": {key: n}}.
+    """
+    removed, shortfall = {}, {}
+
+    for key, qty in (credits or {}).items():
+        try:
+            qty = int(qty)
+        except (TypeError, ValueError):
+            continue
+        if qty <= 0:
+            continue
+
+        try:
+            uc = (
+                UserCredit.objects
+                .select_for_update()
+                .get(user=user, service_key=key)
+            )
+        except UserCredit.DoesNotExist:
+            shortfall[key] = qty
+            continue
+
+        take = min(uc.remaining, qty)
+        if take < qty:
+            shortfall[key] = qty - take
+        uc.remaining -= take
+        uc.total = max(uc.total - qty, 0)
+        uc.save(update_fields=["remaining", "total", "updated_at"])
+
+        if take > 0:
+            removed[key] = take
+            CreditUsage.objects.create(
+                user=user,
+                service_key=key,
+                amount=take,
+                balance_after=uc.remaining,
+                reference=(reference or "refund")[:255],
+            )
+
+    if services:
+        UserService.objects.filter(
+            user=user, service_key__in=list(services),
+        ).delete()
+
+    return {"removed": removed, "shortfall": shortfall}

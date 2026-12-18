@@ -68,6 +68,19 @@ class BundleViewSet(viewsets.ModelViewSet):
             return self.get_paginated_response(data)
         return Response(data)
 
+    # Majibu ya create/update/toggle yawe na takwimu pia (si 0 hadi hydrate ijayo).
+    def create(self, request, *args, **kwargs):
+        resp = super().create(request, *args, **kwargs)
+        if is_staff_with_2fa(request):
+            _attach_purchase_stats([resp.data])
+        return resp
+
+    def update(self, request, *args, **kwargs):  # inajumuisha partial_update
+        resp = super().update(request, *args, **kwargs)
+        if is_staff_with_2fa(request):
+            _attach_purchase_stats([resp.data])
+        return resp
+
     def destroy(self, request, *args, **kwargs):
         from django.db.models import ProtectedError
         try:
@@ -80,7 +93,10 @@ class BundleViewSet(viewsets.ModelViewSet):
         obj = self.get_object()
         obj.active = not obj.active
         obj.save(update_fields=["active", "updated_at"])
-        return Response(BundleSerializer(obj).data)
+        data = dict(BundleSerializer(obj).data)
+        if is_staff_with_2fa(request):
+            _attach_purchase_stats([data])
+        return Response(data)
 
 
 class BundlePurchaseViewSet(viewsets.GenericViewSet):
@@ -103,15 +119,15 @@ class BundlePurchaseViewSet(viewsets.GenericViewSet):
             return self.get_paginated_response(serializer.data)
         return Response(serializer.data)
 
+    def retrieve(self, request, pk=None):
+        return Response(BundlePurchaseSerializer(self.get_object()).data)
+
     def create(self, request):
         serializer = BundlePurchaseCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         purchase = create_purchase(
             user=request.user,
             bundle=serializer.validated_data["bundle"],
-            payment_reference=serializer.validated_data.get(
-                "payment_reference", ""
-            ),
         )
         return Response(
             BundlePurchaseSerializer(purchase).data,

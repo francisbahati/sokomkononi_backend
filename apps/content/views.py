@@ -2,6 +2,8 @@ from rest_framework import permissions, status
 from rest_framework.response import Response
 from rest_framework.viewsets import GenericViewSet
 
+from apps.core.cache import InvalidateCacheOnWrite, cached_list
+
 from .models import Banner, FAQ, SiteContent, Testimonial
 from .serializers import (
     BannerSerializer,
@@ -19,7 +21,7 @@ KEY_MAP = {
 }
 
 
-class ContentViewSet(GenericViewSet):
+class ContentViewSet(InvalidateCacheOnWrite, GenericViewSet):
     """
         GET     /api/content/                   all public content
         GET     /api/content/<key>/             one section
@@ -28,7 +30,12 @@ class ContentViewSet(GenericViewSet):
 
     permission_classes = [permissions.AllowAny]
     serializer_class = SiteContentSerializer
+    # PATCH ya update_key inafuta cache. Mabadiliko ya Banner/FAQ/Testimonial
+    # (yanayofanyika kwingine) yanashughulikiwa na apps/content/signals.py.
+    invalidate_prefixes = ("content",)
 
+    # Jibu ni la umma na lile lile kwa kila mtu (banners, FAQs, about, terms...).
+    @cached_list("content", ttl=300)
     def list(self, request):
         return Response({
             "banners": BannerSerializer(
@@ -46,6 +53,7 @@ class ContentViewSet(GenericViewSet):
             "help": self._site_content("HELP"),
         })
 
+    @cached_list("content", ttl=300)
     def by_key(self, request, key=None):
         upper = KEY_MAP.get((key or "").lower())
         if not upper:

@@ -32,6 +32,7 @@ from rest_framework.generics import GenericAPIView
 from rest_framework.permissions import IsAuthenticated
 
 from apps.core.mixins import SoftDeleteViewSetMixin
+from apps.core.cache import InvalidateCacheOnWrite, cached_list
 from apps.credits.services import consume_credit
 
 from .models import (
@@ -87,6 +88,15 @@ from django.views.decorators.csrf import csrf_exempt
 from .ownership import get_owned_or_public_listing
 
 logger = logging.getLogger(__name__)
+
+
+def _anonymous_only(view, request):
+    """
+    Cache ni kwa wageni tu. Watumiaji walioingia wanaona pia matangazo yao
+    wenyewe, na serializer inaonyesha seller_phone/email na taarifa za ada
+    kwa mmiliki/staff — hivyo hawapaswi kushiriki cache.
+    """
+    return not request.user.is_authenticated
 
 # ============================================================================
 # CATEGORY SLUGS
@@ -220,9 +230,14 @@ def _reserved_times_subquery():
 )
 @method_decorator(csrf_exempt, name="dispatch")
 
-class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
+class ListingViewSet(
+    InvalidateCacheOnWrite, SoftDeleteViewSetMixin, viewsets.ModelViewSet,
+):
     owner_field = "seller"
     staff_can_restore_any = True
+    # Mabadiliko yanayofanyika nje ya viewset hii (admin approve, Celery,
+    # reservations, malipo) yanafidiwa na TTL ya sekunde 60.
+    invalidate_prefixes = ("listings",)
 
     filter_backends = [
         DjangoFilterBackend,
@@ -418,6 +433,12 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         if changed:
             requeue_for_review(obj, self.request.user)
 
+    # Cache ya orodha kwa wageni tu (sekunde 60).
+    @cached_list("listings", ttl=60, allow=_anonymous_only)
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
+
+    # retrieve HAIJAWEKWA kwenye cache: inaongeza views_count na ina `payment`.
     def retrieve(self, request, *args, **kwargs):
         instance = self.get_object()
         user = request.user
@@ -475,6 +496,7 @@ class ListingViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
         url_path="similar",
         permission_classes=[permissions.AllowAny],
     )
+    @cached_list("listings", ttl=300, allow=_anonymous_only)
     def similar(self, request, pk=None):
         listing = self.get_object()
 

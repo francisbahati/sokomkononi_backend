@@ -5,6 +5,14 @@ from rest_framework.response import Response
 
 from apps.core.mixins import SoftDeleteViewSetMixin
 
+from django.core.cache import cache
+
+from .unread_cache import (
+    UNREAD_TTL,
+    InvalidateUnreadOnWrite,
+    unread_key,
+)
+
 from .models import Notification
 from .side_rules import filter_by_side
 from .serializers import (
@@ -31,6 +39,7 @@ def _side_param(request):
 
 
 class NotificationViewSet(
+    InvalidateUnreadOnWrite,
     SoftDeleteViewSetMixin,
     viewsets.GenericViewSet,
 ):
@@ -292,11 +301,20 @@ class NotificationViewSet(
         url_path="unread-count",
     )
     def unread_count(self, request):
-        count = get_unread_notification_count(
-            user=request.user,
-            audience=_audience_param(request),
-            side=_side_param(request),
-        )
+        # Cache PER-USER (key ina user id). Inafutwa kila mtumiaji anaposoma/
+        # kufuta/kuunda arifa na na signals (apps/notifications/signals.py);
+        # arifa zinazoundwa kwa bulk zinasubiri UNREAD_TTL.
+        audience = _audience_param(request)
+        side = _side_param(request)
+        key = unread_key(request.user.id, audience, side)
+        count = cache.get(key)
+        if count is None:
+            count = get_unread_notification_count(
+                user=request.user,
+                audience=audience,
+                side=side,
+            )
+            cache.set(key, count, UNREAD_TTL)
 
         return Response(
             {

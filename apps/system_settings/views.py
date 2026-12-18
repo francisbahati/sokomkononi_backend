@@ -5,6 +5,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 
+from apps.core.cache import InvalidateCacheOnWrite, cached_list
 from apps.core.permissions import IsAdminUser  # noqa: E402
 from apps.accounts.models import User
 from .models import AppStoreLinks, PlatformPolicy, Webhook, ContactInfo
@@ -57,14 +58,16 @@ class WebhookViewSet(viewsets.GenericViewSet):
         return Response(status=status.HTTP_204_NO_CONTENT)
 
 
-class AppStoreLinksView(viewsets.ViewSet):
+class AppStoreLinksView(InvalidateCacheOnWrite, viewsets.ViewSet):
     serializer_class = AppStoreLinksSerializer
+    invalidate_prefixes = ("system_settings",)
 
     def get_permissions(self):
         if self.action == "list":
             return [permissions.AllowAny()]
         return [IsAdminUser()]
 
+    @cached_list("system_settings", ttl=300)
     def list(self, request):
         obj, _ = AppStoreLinks.objects.get_or_create(pk=1)
         return Response(AppStoreLinksSerializer(obj).data)
@@ -79,14 +82,16 @@ class AppStoreLinksView(viewsets.ViewSet):
         return Response(AppStoreLinksSerializer(obj).data)
 
 
-class PlatformPolicyView(viewsets.ViewSet):
+class PlatformPolicyView(InvalidateCacheOnWrite, viewsets.ViewSet):
     serializer_class = PlatformPolicySerializer
+    invalidate_prefixes = ("system_settings",)
 
     def get_permissions(self):
         if self.action == "list":
             return [permissions.AllowAny()]
         return [IsAdminUser()]
 
+    @cached_list("system_settings", ttl=300)
     def list(self, request):
         obj, _ = PlatformPolicy.objects.get_or_create(pk=1)
         return Response(PlatformPolicySerializer(obj).data)
@@ -101,14 +106,16 @@ class PlatformPolicyView(viewsets.ViewSet):
         return Response(serializer.data)
 
 
-class ContactInfoView(viewsets.ViewSet):
+class ContactInfoView(InvalidateCacheOnWrite, viewsets.ViewSet):
     serializer_class = ContactInfoSerializer
+    invalidate_prefixes = ("system_settings",)
 
     def get_permissions(self):
         if self.action == "list":
             return [permissions.AllowAny()]
         return [IsAdminUser()]
 
+    @cached_list("system_settings", ttl=300)
     def list(self, request):
         obj, _ = ContactInfo.objects.get_or_create(pk=1)
         return Response(ContactInfoSerializer(obj).data)

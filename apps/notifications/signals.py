@@ -12,14 +12,23 @@ breaks the caller's transaction.
 `_notify_admin` pia inatuma push (web + simu) kwa admin wote baada
 ya DB commit, kupitia `push_directly()` (haiangalii prefs).
 """
+import functools
 import logging
 
-from django.db.models.signals import post_save
+from django.db import transaction
+from django.db.models.signals import post_delete, post_save
 from django.dispatch import receiver
 
 from .models import Notification
+from .unread_cache import invalidate_unread
 
 logger = logging.getLogger(__name__)
+
+
+def _invalidate_on_commit(user_id):
+    """Futa cache ya idadi ya unread ya mtumiaji huyu baada ya DB commit."""
+    if user_id:
+        transaction.on_commit(functools.partial(invalidate_unread, user_id))
 
 
 # ── helper functions (used by every receiver) ────────────────
@@ -72,6 +81,9 @@ def _notify_admin(ntype, title, message="", **extra):
             return None
 
         created = Notification.objects.bulk_create(rows)
+        # bulk_create() haitumi post_save, kwa hiyo futa cache ya kila admin hapa.
+        for admin in admins:
+            _invalidate_on_commit(admin.id)
     except Exception:
         logger.exception("notifications._notify_admin failed")
         return None
@@ -206,3 +218,23 @@ def on_verification_created(sender, instance, created, **kwargs):
         related_object_id=instance.id,
         action_url="/dashboard/admin/verification",
     )
+
+
+# ── Unread-count cache invalidation ─────────────────────────
+# Arifa ikiundwa (create()/save()), ikisomwa au kufutwa popote kwenye mfumo,
+# futa cache ya idadi ya unread ya mpokeaji ili bell iwe sahihi.
+# bulk_create() na QuerySet.update() HAZITUMI signals: zinashughulikiwa kwa
+# mkono (mf. _notify_admin juu) au zinasubiri UNREAD_TTL (unread_cache.py).
+
+def _invalidate_recipient_unread(sender, instance, **kwargs):
+    _invalidate_on_commit(getattr(instance, "recipient_id", None))
+
+
+post_save.connect(
+    _invalidate_recipient_unread, sender=Notification,
+    dispatch_uid="notifications_unread_cache_save",
+)
+post_delete.connect(
+    _invalidate_recipient_unread, sender=Notification,
+    dispatch_uid="notifications_unread_cache_delete",
+)

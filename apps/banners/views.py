@@ -1,6 +1,6 @@
 # apps/banners/views.py
 from apps.core.permissions import IsAdminOrReadOnly as IsAdminOrReadOnly2FA
-from apps.core.admin_2fa import IsAdminWith2FA
+from apps.core.admin_2fa import IsAdminWith2FA, is_staff_with_2fa
 from datetime import timedelta
 
 from django.db.models import Q
@@ -10,6 +10,7 @@ from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core.cache import InvalidateCacheOnWrite, cached_list
 from apps.credits.services import consume_credit
 
 from .models import BannerAd, Campaign
@@ -23,10 +24,21 @@ from .serializers import (
 IsAdminOrReadOnly = IsAdminOrReadOnly2FA
 
 
-class BannerAdViewSet(viewsets.ModelViewSet):
+def _anonymous_only(view, request):
+    """
+    Cache ni kwa wageni tu: watumiaji walioingia wanaona pia banners zao
+    wenyewe (Q(seller=user)), na staff wanaona zote.
+    """
+    return not request.user.is_authenticated
+
+
+class BannerAdViewSet(InvalidateCacheOnWrite, viewsets.ModelViewSet):
     queryset = BannerAd.objects.select_related("listing", "seller", "package")
     serializer_class = BannerAdSerializer
     permission_classes = [permissions.IsAuthenticatedOrReadOnly]
+    # create / pay / cancel / update zinafuta cache. Malipo yanayothibitishwa
+    # na webhook/Celery (nje ya viewset hii) yanasubiri TTL ya sekunde 60.
+    invalidate_prefixes = ("banner_ads",)
 
     def get_queryset(self):
         if getattr(self, "swagger_fake_view", False):
@@ -54,6 +66,10 @@ class BannerAdViewSet(viewsets.ModelViewSet):
             return qs.filter(seller=user)
 
         return qs.filter(Q(seller=user) | public_filter).distinct()
+
+    @cached_list("banner_ads", ttl=60, allow=_anonymous_only)
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
 
     def create(self, request, *args, **kwargs):
         serializer = BannerAdCreateSerializer(
@@ -274,6 +290,16 @@ class CampaignViewSet(viewsets.ModelViewSet):
     serializer_class = CampaignSerializer
     permission_classes = [IsAdminOrReadOnly]
     queryset = Campaign.objects.all()
+
+    def get_queryset(self):
+        if getattr(self, "swagger_fake_view", False):
+            return Campaign.objects.none()
+        # IsAdminOrReadOnly inaruhusu wote kusoma: wasio staff (2FA) wanaona
+        # campaigns zinazotumika tu. Staff wanaona zote (ili waweze kuwasha
+        # tena kupitia toggle).
+        if is_staff_with_2fa(self.request):
+            return Campaign.objects.all()
+        return Campaign.objects.filter(active=True)
 
     @action(detail=True, methods=["post"], url_path="toggle")
     def toggle(self, request, pk=None):

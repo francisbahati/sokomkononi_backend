@@ -27,6 +27,7 @@ from rest_framework import permissions, status, viewsets
 from rest_framework.decorators import action
 from rest_framework.response import Response
 
+from apps.core.cache import InvalidateCacheOnWrite, cached_list
 from apps.core.permissions import IsAdminUser  # noqa: E402
 from .models import Announcement
 from .serializers import (
@@ -37,6 +38,11 @@ from .serializers import (
 from .services import RELATED_TYPE, published_q
 
 logger = logging.getLogger(__name__)
+
+
+def _not_staff(view, request):
+    """Staff wanaona zote (pamoja na zilizopangwa), hivyo hawa-cache."""
+    return not (request.user.is_authenticated and request.user.is_staff)
 
 
 # ============================================================
@@ -79,7 +85,7 @@ def _enqueue_broadcast(announcement_id):
     transaction.on_commit(_go)
 
 
-class AnnouncementViewSet(viewsets.GenericViewSet):
+class AnnouncementViewSet(InvalidateCacheOnWrite, viewsets.GenericViewSet):
     """
         GET     /api/announcements/          public: sent ones; admin: all
         GET     /api/announcements/sent/     public: sent ones (paginated)
@@ -91,6 +97,9 @@ class AnnouncementViewSet(viewsets.GenericViewSet):
     """
 
     serializer_class = AnnouncementSerializer
+    # create / partial_update / send-now / destroy zinafuta cache.
+    # TTL ya sekunde 60 inashughulikia matangazo yanayoiva kwa ratiba.
+    invalidate_prefixes = ("announcements",)
 
     # ------------------------------------------------------------
     # PERMISSIONS
@@ -118,6 +127,7 @@ class AnnouncementViewSet(viewsets.GenericViewSet):
     # ------------------------------------------------------------
     # LIST
     # ------------------------------------------------------------
+    @cached_list("announcements", ttl=60, allow=_not_staff)
     def list(self, request):
         qs = self.get_queryset()
         page = self.paginate_queryset(qs)
@@ -144,6 +154,7 @@ class AnnouncementViewSet(viewsets.GenericViewSet):
         url_path="sent",
         permission_classes=[permissions.AllowAny],
     )
+    @cached_list("announcements", ttl=60)
     def sent(self, request):
         now = timezone.now()
         qs = Announcement.objects.filter(published_q(now))

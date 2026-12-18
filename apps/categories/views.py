@@ -25,6 +25,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from apps.core.mixins import SoftDeleteViewSetMixin
+from apps.core.cache import InvalidateCacheOnWrite, cached_list
 
 from .models import Category
 from .serializers import CategorySerializer
@@ -72,10 +73,15 @@ def _log(request, action, target="", target_id=None, details="", params=None):
         },
     ),
 )
-class CategoryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
+class CategoryViewSet(
+    InvalidateCacheOnWrite, SoftDeleteViewSetMixin, viewsets.ModelViewSet,
+):
     serializer_class = CategorySerializer
     permission_classes = [IsAdminOrReadOnly]
     staff_can_restore_any = True
+    # Mabadiliko yoyote (create/update/bulk/reorder/destroy) yanafuta cache.
+    # "listings" imejumuishwa kwa sababu jina la kundi linaonekana kwenye listings.
+    invalidate_prefixes = ("categories", "listings")
 
     def get_queryset(self):
         qs = Category.objects.all()
@@ -89,6 +95,14 @@ class CategoryViewSet(SoftDeleteViewSetMixin, viewsets.ModelViewSet):
 
     def _can_restore(self, instance):
         return bool(self.request.user.is_staff)
+
+    # Cache ya orodha kwa wasio staff (staff wanaona listings_count, hivyo hawa-cache).
+    @cached_list(
+        "categories", ttl=600,
+        allow=lambda view, request: not request.user.is_staff,
+    )
+    def list(self, request, *args, **kwargs):
+        return super().list(request, *args, **kwargs)
 
     # ══════════════════════════════════════════════════════════
     # CREATE — log category.created

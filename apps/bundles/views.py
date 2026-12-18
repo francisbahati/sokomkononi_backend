@@ -6,6 +6,7 @@ from rest_framework.decorators import action
 from rest_framework.response import Response
 
 from apps.core.admin_2fa import is_staff_with_2fa
+from apps.core.cache import InvalidateCacheOnWrite, cached_list
 
 from .models import Bundle, BundlePurchase
 from .serializers import (
@@ -19,6 +20,11 @@ from .stats import aggregate_purchase_rows
 
 # Staff/superuser + 2FA (angalia apps/core/admin_2fa.py)
 IsAdminOrReadOnly = IsAdminOrReadOnly2FA
+
+
+def _public_only(view, request):
+    """Staff wenye 2FA wanapata takwimu za manunuzi, hivyo hawa-cache."""
+    return not is_staff_with_2fa(request)
 
 
 def _attach_purchase_stats(items):
@@ -42,9 +48,11 @@ def _attach_purchase_stats(items):
     return items
 
 
-class BundleViewSet(viewsets.ModelViewSet):
+class BundleViewSet(InvalidateCacheOnWrite, viewsets.ModelViewSet):
     serializer_class = BundleSerializer
     permission_classes = [IsAdminOrReadOnly]
+    # create / update / toggle / destroy zinafuta cache.
+    invalidate_prefixes = ("bundles",)
 
     def get_queryset(self):
         qs = Bundle.objects.all()
@@ -52,6 +60,7 @@ class BundleViewSet(viewsets.ModelViewSet):
             return qs
         return qs.filter(active=True)
 
+    @cached_list("bundles", ttl=900, allow=_public_only)
     def list(self, request):
         qs = self.get_queryset()
         type_filter = request.query_params.get("type")

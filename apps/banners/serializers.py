@@ -1,6 +1,8 @@
 # apps/banners/serializers.py
 from rest_framework import serializers
 
+from apps.core.admin_2fa import is_staff_with_2fa
+
 from .models import BannerAd, Campaign
 
 
@@ -28,6 +30,28 @@ class BannerAdSerializer(serializers.ModelSerializer):
 
     def get_package_hours(self, obj):
         return obj.package.duration_hours if obj.package else None
+
+    # Taarifa za malipo na moderation ni za mmiliki na staff (2FA) tu.
+    # Orodha ya umma (wageni na watumiaji wengine) haipaswi kuziona.
+    PRIVATE_FIELDS = (
+        "amount", "payment_reference", "admin_note", "paused_by_admin",
+    )
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if request is None:
+            # Matumizi ya ndani bila request (mf. listing_status, ambayo
+            # tayari inakagua mmiliki/staff kabla ya kuserialize).
+            return data
+        user = getattr(request, "user", None)
+        if user is not None and user.is_authenticated and (
+            user.id == instance.seller_id or is_staff_with_2fa(request)
+        ):
+            return data
+        for field in self.PRIVATE_FIELDS:
+            data[field] = None
+        return data
 
 
 class BannerAdCreateSerializer(serializers.Serializer):
@@ -75,6 +99,18 @@ class CampaignSerializer(serializers.ModelSerializer):
             "created_at", "updated_at",
         ]
         read_only_fields = ["id", "created_at", "updated_at"]
+
+    # `IsAdminOrReadOnly` inaruhusu wote kusoma, kwa hiyo takwimu za fedha
+    # za campaign zinaonekana kwa staff (2FA) tu.
+    PRIVATE_FIELDS = ("budget", "spent")
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        request = self.context.get("request")
+        if request is not None and not is_staff_with_2fa(request):
+            for field in self.PRIVATE_FIELDS:
+                data[field] = None
+        return data
 
     def validate_name(self, value):
         if isinstance(value, str):

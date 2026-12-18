@@ -1,229 +1,298 @@
 """
-Credits service helpers — kutumia credits za bundles kwa huduma mbalimbali.
-
-Bundle inatoa credits kwa service_key (mfano "boost", "listing", "leading",
-"ads", "reservation", "success"). User anaweza kutumia credit moja kwa
-kila huduma badala ya kulipa kwa FimiPay.
+Bundle purchase flow:
+    1. Buyer calls create_purchase(user, bundle)
+    2. A BundlePurchase row is created in PENDING
+    3. After payment confirmation, mark_purchase_paid() is called
+    4. Credits + services are added to the user via apps.credits
 """
-from django.db import transaction
+import logging
+from datetime import timedelta
+
+from django.db import IntegrityError, transaction
 from django.utils import timezone
+from rest_framework.exceptions import ValidationError
 
-from .models import CreditUsage, UserCredit, UserService
+from .models import Bundle, BundlePurchase
 
-
-def has_service(user, service_key):
-    """
-    Angalia kama user ana service active (mfano boost inayoendelea).
-    Hii ilikuwa kwenye views.py ya awali — tumeihamisha hapa ili
-    services.py iwe single source of truth.
-    """
-    if not user or not user.is_authenticated:
-        return False
-    obj = UserService.objects.filter(
-        user=user, service_key=service_key,
-    ).first()
-    if not obj:
-        return False
-    if obj.expires_at and obj.expires_at < timezone.now():
-        return False
-    return True
-
-
-def get_user_credits(user):
-    """Rudisha dict ya {service_key: remaining} kwa user."""
-    if not user or not user.is_authenticated:
-        return {}
-    rows = UserCredit.objects.filter(user=user)
-    return {r.service_key: r.remaining for r in rows}
-
-
-def has_credit(user, service_key, required=1):
-    """Angalia kama user ana credit ya kutosha ya service_key."""
-    if not user or not user.is_authenticated:
-        return False
-    try:
-        credit = UserCredit.objects.get(user=user, service_key=service_key)
-    except UserCredit.DoesNotExist:
-        return False
-    if credit.expires_at and credit.expires_at < timezone.now():
-        return False
-    return credit.remaining >= required
+logger = logging.getLogger(__name__)
 
 
 @transaction.atomic
-def consume_credit(*, user, service_key, required=1, reference=""):
+def create_purchase(*, user, bundle):
     """
-    Consume `required` credits of `service_key` for `user`.
-
-    Contract:
-        Returns True  on success.
-        Returns False if insufficient / expired / no row.
-    NEVER raises for "insufficient" — callers check the boolean.
+    USALAMA: payment_reference HAIKUBALIWI kutoka nje. Ikiwa client angeweza
+    kuiweka, angeambatanisha order iliyolipwa ya huduma ndogo kwenye bundle
+    ghali. Reference inawekwa na server pekee (initiate_purchase_payment).
     """
     if not user or not user.is_authenticated:
-        return False
-    try:
-        required = int(required)
-    except (TypeError, ValueError):
-        required = 1
-    if required < 1:
-        return True
+        raise ValidationError("Lazima uwe umeingia kwenye akaunti.")
+    if not bundle.active:
+        raise ValidationError("Kifurushi hiki hakipo active.")
 
-    try:
-        credit = (
-            UserCredit.objects
-            .select_for_update()
-            .get(user=user, service_key=service_key)
-        )
-    except UserCredit.DoesNotExist:
-        return False
-
-    if credit.expires_at and credit.expires_at < timezone.now():
-        return False
-    if credit.remaining < required:
-        return False
-
-    credit.remaining -= required
-    credit.save(update_fields=["remaining", "updated_at"])
-    # Rekodi matumizi ndani ya transaction ile ile — credit ikitumika, historia ipo.
-    CreditUsage.objects.create(
+    existing_pending = BundlePurchase.objects.filter(
         user=user,
-        service_key=service_key,
-        amount=required,
-        balance_after=credit.remaining,
-        reference=(reference or "")[:255],
-    )
-    return True
+        bundle=bundle,
+        status=BundlePurchase.Status.PENDING,
+    ).first()
+    if existing_pending:
+        return existing_pending
 
-
-
-@transaction.atomic
-def grant_bundle_credits(
-    *,
-    user,
-    credits,
-    services,
-    expires_at=None,
-    bundle_code="",
-    bundle_name="",
-):
-    """
-    Apply a bundle's credits + services to a user.
-
-    `credits` is a dict like {"listing": 5, "boost": 2, "ads": 1}.
-    `services` is a list of service keys to grant for the bundle window.
-    """
-    for key, qty in (credits or {}).items():
-        try:
-            qty = int(qty)
-        except (TypeError, ValueError):
-            continue
-        if qty <= 0:
-            continue
-
-        from django.db import IntegrityError as _IE
-        try:
-            with transaction.atomic():
-                uc, _ = UserCredit.objects.select_for_update().get_or_create(
-                    user=user, service_key=key,
-                    defaults={"remaining": 0, "total": 0},
-                )
-        except _IE:
-            uc = UserCredit.objects.select_for_update().get(
-                user=user, service_key=key,
-            )
-        uc.remaining += qty
-        uc.total += qty
-        if expires_at:
-            candidates = [d for d in (uc.expires_at, expires_at) if d]
-            if candidates:
-                uc.expires_at = max(candidates)
-        uc.last_bundle_code = bundle_code
-        uc.last_bundle_name = bundle_name
-        uc.save()
-
-    for key in (services or []):
-        existing = UserService.objects.filter(
-            user=user, service_key=key,
-        ).first()
-        if existing:
-            # Never shorten an existing paid service window.
-            if existing.expires_at and expires_at:
-                existing.expires_at = max(existing.expires_at, expires_at)
-            elif expires_at:
-                existing.expires_at = expires_at
-            existing.save(update_fields=["expires_at"])
-        else:
-            UserService.objects.create(
-                user=user, service_key=key, expires_at=expires_at,
-            )
-
-@transaction.atomic
-def revoke_bundle_credits(
-    *,
-    user,
-    credits,
-    services=None,
-    reference="",
-):
-    """
-    Rudisha (ondoa) credits ambazo bundle ilitoa — hutumika marejesho yanapofanyika.
-
-    `credits`  : snapshot ya purchase, mfano {"listing": 5, "boost": 2}.
-    `services` : service keys za kufuta (caller ameshaondoa zile ambazo
-                 purchase nyingine hai bado inazihitaji).
-
-    Sheria:
-      * remaining haiendi chini ya 0 (PositiveIntegerField). Mteja akishatumia
-        sehemu, tunaondoa kilichobaki tu; upungufu unarudishwa kwenye matokeo.
-      * `total` inapunguzwa kwa idadi ile ile (isipungue chini ya 0).
-      * expires_at HAIRUDISHWI nyuma (grant_bundle_credits inarefusha safu nzima,
-        hatuna muda wa awali).
-      * Kiasi kilichoondolewa kinarekodiwa kwenye CreditUsage (reference ya
-        marejesho) ili kionekane kwenye historia ya salio.
-
-    Inarudisha {"removed": {key: n}, "shortfall": {key: n}}.
-    """
-    removed, shortfall = {}, {}
-
-    for key, qty in (credits or {}).items():
-        try:
-            qty = int(qty)
-        except (TypeError, ValueError):
-            continue
-        if qty <= 0:
-            continue
-
-        try:
-            uc = (
-                UserCredit.objects
-                .select_for_update()
-                .get(user=user, service_key=key)
-            )
-        except UserCredit.DoesNotExist:
-            shortfall[key] = qty
-            continue
-
-        take = min(uc.remaining, qty)
-        if take < qty:
-            shortfall[key] = qty - take
-        uc.remaining -= take
-        uc.total = max(uc.total - qty, 0)
-        uc.save(update_fields=["remaining", "total", "updated_at"])
-
-        if take > 0:
-            removed[key] = take
-            CreditUsage.objects.create(
+    try:
+        # Savepoint: IntegrityError isiharibu transaction ya nje.
+        with transaction.atomic():
+            return BundlePurchase.objects.create(
                 user=user,
-                service_key=key,
-                amount=take,
-                balance_after=uc.remaining,
-                reference=(reference or "refund")[:255],
+                bundle=bundle,
+                amount=bundle.price,
+                credits_snapshot=bundle.credits,
+                services_snapshot=bundle.services,
+                status=BundlePurchase.Status.PENDING,
+                payment_reference=None,
             )
+    except IntegrityError:
+        # Concurrent create — chukua aliyeshinda.
+        return BundlePurchase.objects.get(
+            user=user,
+            bundle=bundle,
+            status=BundlePurchase.Status.PENDING,
+        )
 
-    if services:
-        UserService.objects.filter(
-            user=user, service_key__in=list(services),
-        ).delete()
 
-    return {"removed": removed, "shortfall": shortfall}
+@transaction.atomic
+def mark_purchase_paid(*, purchase, payment_reference=""):
+    purchase = (
+        BundlePurchase.objects
+        .select_for_update()
+        .select_related("bundle")
+        .get(pk=purchase.pk)
+    )
+
+    if (purchase.status == BundlePurchase.Status.PAID
+            and purchase.payment_reference == (payment_reference or "").strip()):
+        return purchase
+
+    if purchase.status == BundlePurchase.Status.PAID:
+        raise ValidationError("Purchase hii tayari imelipiwa.")
+
+    if purchase.status in (
+        BundlePurchase.Status.FAILED,
+        BundlePurchase.Status.REFUNDED,
+    ):
+        raise ValidationError("Purchase hii haiwezi kulipiwa.")
+
+    now = timezone.now()
+    expires_at = now + timedelta(days=purchase.bundle.validity_days)
+
+    ref = (payment_reference or "").strip()
+    if ref and BundlePurchase.objects.filter(
+        payment_reference=ref,
+    ).exclude(pk=purchase.pk).exists():
+        raise ValidationError(
+            "Payment reference hii tayari imetumika."
+        )
+    if ref:
+        purchase.payment_reference = ref
+    purchase.status = BundlePurchase.Status.PAID
+    purchase.paid_at = now
+    purchase.expires_at = expires_at
+    purchase.save(update_fields=[
+        "status", "payment_reference", "paid_at", "expires_at",
+    ])
+
+    from apps.credits.services import grant_bundle_credits
+    grant_bundle_credits(
+        user=purchase.user,
+        credits=purchase.credits_snapshot or {},
+        services=purchase.services_snapshot or [],
+        expires_at=expires_at,
+        bundle_code=purchase.bundle.code,
+        bundle_name=purchase.bundle.name_sw,
+    )
+
+    return purchase
+
+
+# ============================================================================
+# FIMIPAY INTEGRATION
+# ============================================================================
+from decimal import Decimal
+
+from apps.payments.fimipay import (
+    create_order as _fp_create_order,
+    is_paid,
+    normalize_payment_method as _fp_normalize_method,
+)
+from apps.payments.order_ids import make_order_id, parse_order_id
+
+
+def _ref_belongs_to(purchase, ref):
+    """Order ref lazima iwe ya purchase HII (prefix BND + pk inayolingana)."""
+    try:
+        prefix, pk = parse_order_id(ref)
+    except (ValueError, TypeError):
+        return False
+    return prefix == "BND" and pk is not None and pk == purchase.pk
+
+
+def _amount_matches(purchase, sd):
+    """Kiasi cha FimiPay kilingane na purchase.amount (au haikuripotiwa)."""
+    reported = sd.get("amount")
+    if reported is None:
+        return True
+    try:
+        reported = Decimal(str(reported)).quantize(Decimal("0.01"))
+        expected = Decimal(str(purchase.amount)).quantize(Decimal("0.01"))
+        charged = Decimal(int(expected)).quantize(Decimal("0.01"))
+    except Exception:
+        return False
+    return reported in (expected, charged)
+
+
+# Haina @transaction.atomic kwa makusudi: simu za HTTP za FimiPay zisishikilie
+# connection ya DB. Kila hatua ya DB ina atomicity yake (mark_purchase_paid_from_webhook).
+def initiate_purchase_payment(*, purchase, user, payment_method='mobile', phone=''):
+    if purchase.user_id != user.id:
+        raise ValidationError("Huruhusiwi kulipia ununuzi huu.")
+    if purchase.status == BundlePurchase.Status.PAID:
+        raise ValidationError("Ununuzi huu tayari umelipiwa.")
+    from apps.payments.fimipay import get_order_status as _fp_get_status
+
+    method = _fp_normalize_method(payment_method)
+    existing_ref = (purchase.payment_reference or "").strip()
+    # Usiamini ref isiyo ya purchase hii.
+    if existing_ref and not _ref_belongs_to(purchase, existing_ref):
+        existing_ref = ""
+
+    if existing_ref:
+        try:
+            sd = _fp_get_status(existing_ref)
+        except Exception:
+            sd = None
+        if not isinstance(sd, dict):
+            # Hali ya order ya awali haijulikani: usiunde order ya pili
+            # (mteja angeweza kuidhinisha zote mbili na kulipa mara mbili).
+            raise ValidationError(
+                "Imeshindwa kuthibitisha malipo ya awali. Jaribu tena baada ya dakika moja."
+            )
+        ps = (sd.get("payment_status") or "").upper()
+        if is_paid(ps):
+            if not _amount_matches(purchase, sd):
+                raise ValidationError("Kiasi kilicholipwa hakilingani na ununuzi huu.")
+            mark_purchase_paid_from_webhook(
+                ref_id=purchase.pk,
+                payment_reference=sd.get("transid") or existing_ref,
+            )
+            return sd
+        # Tumia tena order inayosubiri kwa mobile tu. Njia nyingine (kadi/benki)
+        # inahitaji order mpya ili payment_gateway_url ipatikane.
+        if ps in ("PENDING", "INPROGRESS") and method == "mobile":
+            return sd
+
+    # FimiPay inakataa order_id iliyowahi kuonekana: kila jaribio lina id ya kipekee
+    # (BND-<pk>-<random>). Webhook inasoma pk kutoka ndani yake.
+    order_id = make_order_id("BND", purchase.pk)
+    data = _fp_create_order(
+        order_id=order_id,
+        amount=purchase.amount,
+        buyer_phone=phone or user.phone or "",
+        buyer_email=user.email or "",
+        buyer_name=user.name or "",
+        payment_method=method,
+    )
+    purchase.payment_reference = data.get("order_id") or order_id
+    purchase.save(update_fields=["payment_reference"])
+    return data
+
+
+@transaction.atomic
+def mark_purchase_paid_from_webhook(*, ref_id, payment_reference):
+    purchase = (
+        BundlePurchase.objects
+        .select_for_update()
+        .select_related("bundle")
+        .get(pk=ref_id)
+    )
+    if purchase.status == BundlePurchase.Status.PAID:
+        return purchase
+
+    # Replay ya webhook ya zamani ISIFUFUE malipo yaliyorudishwa.
+    if purchase.status == BundlePurchase.Status.REFUNDED:
+        return purchase
+
+    ref = (payment_reference or "").strip()
+    if ref and BundlePurchase.objects.filter(payment_reference=ref).exclude(pk=purchase.pk).exists():
+        raise ValidationError("Payment reference hii tayari imetumika.")
+
+    now = timezone.now()
+    expires_at = now + timedelta(days=purchase.bundle.validity_days)
+    purchase.status = BundlePurchase.Status.PAID
+    purchase.payment_reference = ref or purchase.payment_reference
+    purchase.paid_at = now
+    purchase.expires_at = expires_at
+    purchase.save(update_fields=[
+        "status", "payment_reference", "paid_at", "expires_at",
+    ])
+    from apps.credits.services import grant_bundle_credits
+    grant_bundle_credits(
+        user=purchase.user,
+        credits=purchase.credits_snapshot or {},
+        services=purchase.services_snapshot or [],
+        expires_at=expires_at,
+        bundle_code=purchase.bundle.code,
+        bundle_name=purchase.bundle.name_sw,
+    )
+    return purchase
+
+def _services_to_revoke(purchase):
+    """
+    Service keys za purchase hii ambazo hakuna purchase nyingine hai (PAID na
+    haijaisha) inayozihitaji. Hizo tu ndizo zinafutwa.
+    """
+    keys = set(purchase.services_snapshot or [])
+    if not keys:
+        return []
+    others = BundlePurchase.objects.filter(
+        user_id=purchase.user_id,
+        status=BundlePurchase.Status.PAID,
+        expires_at__gt=timezone.now(),
+    ).exclude(pk=purchase.pk)
+    for o in others:
+        keys -= set(o.services_snapshot or [])
+    return sorted(keys)
+
+
+@transaction.atomic
+def mark_purchase_as_refunded(*, ref_id, reason=""):
+    """
+    Marejesho yanaondoa credits zilizotolewa na purchase hii.
+    Credits zinaondolewa TU kama purchase ilikuwa PAID (PENDING/FAILED hazikutoa
+    chochote). Kurudia kuita hakuondoi mara mbili (REFUNDED inarudi mapema).
+    """
+    purchase = (
+        BundlePurchase.objects
+        .select_for_update()
+        .select_related("bundle")
+        .get(pk=ref_id)
+    )
+    if purchase.status == BundlePurchase.Status.REFUNDED:
+        return purchase
+
+    was_paid = purchase.status == BundlePurchase.Status.PAID
+    purchase.status = BundlePurchase.Status.REFUNDED
+    purchase.save(update_fields=["status"])
+
+    if was_paid:
+        from apps.credits.services import revoke_bundle_credits
+        result = revoke_bundle_credits(
+            user=purchase.user,
+            credits=purchase.credits_snapshot or {},
+            services=_services_to_revoke(purchase),
+            reference=f"refund:BND-{purchase.pk}",
+        )
+        if result["shortfall"]:
+            logger.warning(
+                "bundle refund #%s: credits zilishatumika, hazikuweza kuondolewa "
+                "kikamilifu: %s (reason=%r)",
+                purchase.pk, result["shortfall"], reason,
+            )
+    return purchase
